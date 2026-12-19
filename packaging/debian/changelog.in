@@ -1,0 +1,5 @@
+geezer (@VERSION@-@PKGREL@) resolute; urgency=medium
+
+  * Package Geezer for Ubuntu 26.04 LTS.
+
+ -- coxackie <22049642+coxackie@users.noreply.github.com>  @DEB_DATE@

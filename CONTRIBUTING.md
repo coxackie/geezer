@@ -48,7 +48,7 @@ output and whether it reproduces in other clients.
 
 1. Update `VERSION` in `Makefile`, `GEEZER_VERSION` in `src/identity.h` and the
    AppStream release in `data/local.geezer.Geezer.metainfo.xml`. Check package
-   versions against the release. On Arch, start a new `pkgver` at `pkgrel=1`.
+   versions against the release. Reset `PKGREL` to `1` for each new `VERSION`.
 2. Check the changelog, installation instructions, user guide and validation
    report against that candidate. Keep historical evidence labelled with the
    build it tested. Check project URLs in the recipes and the LRCLIB client
@@ -62,14 +62,24 @@ output and whether it reproduces in other clients.
    listed in `DIST_DOCS` in `Makefile` and walks `src/`, `tests/` and `data/`,
    including ignored files there. Keep local records in the ignored `private/`
    directory, outside these inputs. Back them up separately; Git won't restore them.
-6. Generate and verify the [source archive](packaging/README.md#source-archive)
-   from the reviewed release commit, not a recursive copy of the working tree.
-   Confirm that local records, credentials and build products are absent.
-   Regenerate after any input changes. Pin the verified SHA-256 in the release
-   recipe; never overwrite a published checksum or bypass a failed check.
-7. Build the [release packages](docs/GUIDE.md#binary-packages) in clean environments
-   (a clean chroot on Arch). Check package contents, versions and checksums.
-   Publishing a release and submitting to the AUR are separate decisions.
+6. Run `make package-inputs` from the reviewed release checkout. Verify the
+   [source archive and recipes](packaging/README.md#source-archive) and confirm
+   that local records, credentials and build products are absent. Regenerate
+   after any input changes. Never replace a published checksum or bypass a
+   failed check.
+7. Under **Actions → Native packages → Run workflow**, select the candidate
+   revision to rehearse the [package builds](packaging/README.md#building-packages)
+   without creating a release. Download the `native` artifact within seven days,
+   extract it and run `sha256sum -c SHA256SUMS`. Inspect the packages and versions.
+8. After approval, push a new tag matching `VERSION` exactly (e.g. `0.1.0`).
+   The Native packages workflow rebuilds from the tag, checks clean installs
+   in fresh containers and creates a **draft prerelease** with the source archive,
+   three x86-64 packages and `SHA256SUMS`. Review those assets and complete the
+   release notes before publishing manually. AUR submission is separate.
+
+A failed upload can leave a partial draft. Inspect it before retrying: the
+workflow refuses to replace an existing draft or release. Package checks do
+not replace `make check-release` or desktop testing.
 
 For subsequent releases, use `vercmp` to check that the full Arch package
 version sorts after the published version. Never repoint a published tag.

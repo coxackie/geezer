@@ -1,0 +1,164 @@
+name: Native packages
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: native-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare and reproduce the release source
+        run: |
+          make package-inputs
+          version=$(sed -n 's/^pkgver=//p' build/packaging/arch/PKGBUILD)
+          revision=$(sed -n 's/^pkgrel=//p' build/packaging/arch/PKGBUILD)
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_NAME != "$version" ]]; then
+            echo "::error::Tag must match VERSION ($version)"
+            exit 1
+          fi
+          grep -Fx "#define GEEZER_VERSION \"$version\"" src/identity.h
+          grep -F "<release version=\"$version\"" data/local.geezer.Geezer.metainfo.xml
+          {
+            echo "VERSION=$version"
+            echo "RELEASE=$version-$revision"
+            git log -1 --format=SOURCE_DATE_EPOCH=%ct
+          } >> "$GITHUB_ENV"
+          mkdir packages assets
+          cd build
+          sha256sum -c packaging/source.sha256
+          tar xf "geezer-$version.tar.gz"
+          make -C "geezer-$version" dist
+          cmp "geezer-$version.tar.gz" "geezer-$version/build/geezer-$version.tar.gz"
+
+      - name: Arch Linux
+        run: |
+          image=docker.io/library/archlinux:base-devel
+          docker run --rm -i -e SOURCE_DATE_EPOCH -v "$PWD/build:/input:ro" -v "$PWD/packages:/out" "$image" bash -eu <<'BUILD'
+          useradd -m builder
+          cd /home/builder
+          cp /input/packaging/arch/PKGBUILD /input/*.tar.gz .
+          source ./PKGBUILD
+          pacman -Syu --noconfirm --needed --noprogressbar "${depends[@]}" "${makedepends[@]}"
+          echo 'MAKEFLAGS=-j2' > .makepkg.conf
+          runuser -u builder -- makepkg -C --noconfirm
+          cp geezer-[0-9]*.pkg.tar.zst /out/
+          BUILD
+          docker run --rm -i -e VERSION -v "$PWD/packages:/out:ro" "$image" bash -euo pipefail <<'CHECK'
+          sed -i 's| usr/share/doc/[*]||' /etc/pacman.conf
+          pacman -Syu --noconfirm --noprogressbar
+          pacman -U --noconfirm --noprogressbar /out/geezer-*.pkg.tar.zst
+          pacman -Qkk geezer
+          test -s /usr/share/doc/geezer/README.md
+          geezer --version | grep -Fx "Geezer $VERSION"
+          CHECK
+
+      - name: Fedora 45
+        run: |
+          image=registry.fedoraproject.org/fedora:45
+          docker run --rm -i -e SOURCE_DATE_EPOCH -v "$PWD/build:/input:ro" -v "$PWD/packages:/out" "$image" bash -eu <<'BUILD'
+          dnf -y install rpm-build dnf5-plugins
+          dnf -y builddep /input/packaging/fedora/geezer.spec
+          rpmbuild -bb --define '_sourcedir /input' --define '_smp_build_ncpus 2' /input/packaging/fedora/geezer.spec
+          cp ~/rpmbuild/RPMS/x86_64/geezer-[0-9]*.rpm /out/
+          BUILD
+          docker run --rm -i -e VERSION -v "$PWD/packages:/out:ro" "$image" bash -euo pipefail <<'CHECK'
+          dnf -y --setopt=tsflags= --setopt=install_weak_deps=False install /out/geezer-*.rpm
+          rpm -V geezer
+          dnf check
+          geezer --version | grep -Fx "Geezer $VERSION"
+          CHECK
+
+      - name: Ubuntu 26.04 LTS
+        run: |
+          image=docker.io/library/ubuntu:26.04
+          docker run --rm -i -e SOURCE_DATE_EPOCH -v "$PWD/build:/input:ro" -v "$PWD/packages:/out" "$image" bash -eu <<'BUILD'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential
+          cd /tmp
+          tar xf /input/*.tar.gz
+          cd geezer-*/
+          cp -R /input/packaging/debian .
+          apt-get build-dep -y --no-install-recommends ./
+          dpkg-buildpackage -b -us -uc -j2
+          cp ../geezer_*_amd64.deb /out/
+          BUILD
+          docker run --rm -i -e VERSION -v "$PWD/packages:/out:ro" "$image" bash -euo pipefail <<'CHECK'
+          export DEBIAN_FRONTEND=noninteractive
+          echo 'path-include=/usr/share/doc/geezer/*' >> /etc/dpkg/dpkg.cfg.d/excludes
+          apt-get update
+          apt-get install -y --no-install-recommends /out/geezer_*.deb
+          apt-get check
+          dpkg -V geezer | tee /tmp/verify
+          test ! -s /tmp/verify
+          test -s /usr/share/doc/geezer/README.md
+          geezer --version | grep -Fx "Geezer $VERSION"
+          CHECK
+
+      - name: Select runtime packages and checksum the assets
+        run: |
+          cp "build/geezer-$VERSION.tar.gz" "packages/geezer-$RELEASE-x86_64.pkg.tar.zst" \
+            "packages/geezer-$RELEASE.fc45.x86_64.rpm" "packages/geezer_${RELEASE}_amd64.deb" assets/
+          cd assets
+          sha256sum -- * > SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native
+          path: assets/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  draft:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native
+          path: assets
+      - name: Create an unpublished prerelease
+        working-directory: assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --strict -c SHA256SUMS
+          repo="repos/$GITHUB_REPOSITORY"
+          commit=$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)
+          test "$commit" = "$GITHUB_SHA"
+          gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name' > ../tags
+          if grep -Fxq "$GITHUB_REF_NAME" ../tags; then
+            echo '::error::A draft or release already exists for this tag.'
+            exit 1
+          fi
+          {
+            echo 'Native x86-64 packages. Only Arch Linux has been tested on a real desktop.'
+            echo
+            printf -- '- Arch Linux: %s\n' *.pkg.tar.zst
+            printf -- '- Fedora 45: %s\n' *.rpm
+            printf -- '- Ubuntu 26.04 LTS: %s\n' *.deb
+          } > ../notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --prerelease --title "Geezer $GITHUB_REF_NAME" --notes-file ../notes.md -- *

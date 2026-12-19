@@ -1,0 +1,38 @@
+Source: geezer
+Section: sound
+Priority: optional
+Maintainer: coxackie <22049642+coxackie@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               gstreamer1.0-plugins-base (>= 1.24) <!nocheck>,
+               gstreamer1.0-plugins-good (>= 1.24) <!nocheck>,
+               libadwaita-1-dev (>= 1.7),
+               libcjson-dev (>= 1.7.19),
+               libcurl4-openssl-dev,
+               libgio-2.0-dev,
+               libgio-2.0-dev-bin,
+               libgstreamer1.0-dev (>= 1.24),
+               libgtk-4-dev (>= 4.18),
+               libjpeg-dev,
+               libpng-dev,
+               libssl-dev,
+               libxml2-dev,
+               pkgconf
+Standards-Version: 4.7.3
+Rules-Requires-Root: no
+Homepage: https://github.com/coxackie/geezer
+
+Package: geezer
+Architecture: amd64
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+         ca-certificates,
+         gstreamer1.0-plugins-base (>= 1.24),
+         gstreamer1.0-plugins-good (>= 1.24),
+         libadwaita-1-0 (>= 1.7),
+         libcjson1 (>= 1.7.19),
+         libgstreamer1.0-0 (>= 1.24),
+         libgtk-4-1 (>= 4.18)
+Description: native Deezer music player for GNOME
+ Browse albums, artists and playlists, manage a queue and play MP3 or FLAC
+ with gapless transitions and a ten-band equaliser. A Deezer account is
+ required. Geezer is independent of Deezer.

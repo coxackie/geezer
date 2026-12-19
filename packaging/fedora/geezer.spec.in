@@ -1,0 +1,67 @@
+Name:           geezer
+Version:        @VERSION@
+Release:        @PKGREL@%{?dist}
+Summary:        Native Deezer music player for GNOME
+
+# The AppStream metadata is CC0.
+License:        GPL-3.0-only AND CC0-1.0
+URL:            https://github.com/coxackie/geezer
+Source0:        https://github.com/coxackie/geezer/releases/download/%{version}/%{name}-%{version}.tar.gz
+ExclusiveArch:  x86_64
+
+BuildRequires:  gcc
+BuildRequires:  make
+BuildRequires:  pkgconf-pkg-config
+BuildRequires:  desktop-file-utils
+BuildRequires:  %{_bindir}/glib-compile-resources
+BuildRequires:  pkgconfig(gtk4) >= 4.18
+BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
+BuildRequires:  pkgconfig(gio-2.0)
+BuildRequires:  pkgconfig(gstreamer-1.0) >= 1.24
+BuildRequires:  pkgconfig(gstreamer-base-1.0) >= 1.24
+BuildRequires:  pkgconfig(libcurl)
+BuildRequires:  pkgconfig(libcrypto)
+BuildRequires:  pkgconfig(libpng)
+BuildRequires:  pkgconfig(libjpeg)
+BuildRequires:  pkgconfig(libcjson) >= 1.7.19
+BuildRequires:  pkgconfig(libxml-2.0)
+BuildRequires:  gstreamer1-plugins-base >= 1.24
+BuildRequires:  gstreamer1-plugins-good >= 1.24
+
+Requires:       gtk4%{?_isa} >= 4.18
+Requires:       libadwaita%{?_isa} >= 1.7
+Requires:       cjson%{?_isa} >= 1.7.19
+Requires:       gstreamer1%{?_isa} >= 1.24
+Requires:       gstreamer1-plugins-base%{?_isa} >= 1.24
+Requires:       gstreamer1-plugins-good%{?_isa} >= 1.24
+
+%description
+Geezer is an independent Deezer client for GNOME. Browse your library,
+manage playlists and listen with gapless playback and a ten-band equaliser.
+
+%prep
+%autosetup
+
+%build
+%make_build
+
+%install
+%make_install PREFIX=%{_prefix}
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/local.geezer.Geezer.desktop
+%make_build check-dev
+
+%files
+%license LICENSE
+%doc README.md
+%{_bindir}/geezer
+%{_datadir}/applications/local.geezer.Geezer.desktop
+%{_datadir}/dbus-1/services/local.geezer.Geezer.service
+%{_datadir}/icons/hicolor/scalable/apps/geezer.svg
+%{_datadir}/icons/hicolor/symbolic/apps/geezer-symbolic.svg
+%{_datadir}/metainfo/local.geezer.Geezer.metainfo.xml
+
+%changelog
+* @RPM_DATE@ coxackie <22049642+coxackie@users.noreply.github.com> - @VERSION@-@PKGREL@
+- Package Geezer for Fedora 45

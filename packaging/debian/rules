@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_test:
+	dh_auto_build -- check-dev
+
+override_dh_auto_install:
+	dh_auto_install -- PREFIX=/usr
+	install -Dm644 LICENSE debian/geezer/usr/share/licenses/geezer/LICENSE
+
+override_dh_installdocs:
+	dh_installdocs README.md
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym

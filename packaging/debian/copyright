@@ -1,0 +1,8 @@
+Source: https://github.com/coxackie/geezer
+Copyright: 2026 Geezer contributors
+
+Geezer is licensed under the GNU General Public License, version 3 only
+(GPL-3.0-only). See /usr/share/common-licenses/GPL-3 for the full text.
+
+The AppStream metadata in data/local.geezer.Geezer.metainfo.xml is released
+under CC0-1.0: https://creativecommons.org/publicdomain/zero/1.0/legalcode.
