@@ -1,8 +1,8 @@
 # Packaging Geezer
 
-The [0.1.0 beta packages](../docs/GUIDE.md#binary-packages) for Arch Linux,
-Fedora 45 and Ubuntu 26.04 LTS and the `geezer` AUR listing are planned, not
-published. For now, [build from source](../README.md#build-from-source).
+To install Geezer, see [binary packages and the AUR](../docs/GUIDE.md#binary-packages)
+or [build from source](../README.md#build-from-source). The instructions below
+are for maintainers building the release packages.
 
 ## Source archive
 

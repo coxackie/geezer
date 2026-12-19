@@ -36,12 +36,13 @@ each with its own queue. Kids profiles and Family or Duo profiles that share a l
 
 ## Install
 
-The **0.1.0 public beta** is in preparation. We plan to offer these
-[x86-64 packages](docs/GUIDE.md#binary-packages):
+Check [GitHub Releases](https://github.com/coxackie/geezer/releases) for the
+**0.1.0 public beta**. Choose the [x86-64 package](docs/GUIDE.md#binary-packages)
+for your distribution or [build from source](#build-from-source).
 
 | Distribution | Installation options |
 | --- | --- |
-| Arch Linux | `.pkg.tar.zst` or build from source with [`geezer` on the AUR](https://aur.archlinux.org/packages?K=geezer&SeB=N) |
+| Arch Linux | `.pkg.tar.zst` · AUR: [`geezer`](https://aur.archlinux.org/packages/geezer) |
 | Fedora 45 | `.rpm` |
 | Ubuntu 26.04 LTS | `.deb` |
 
@@ -60,6 +61,6 @@ make
 
 ---
 
-[Known issues](docs/VALIDATION.md#known-playback-issues) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+[Release notes](CHANGELOG.md) · [Known issues](docs/VALIDATION.md#known-playback-issues) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 Copyright © 2026 Geezer contributors. [GNU General Public License v3.0 (GPLv3)](LICENSE), version 3 only.

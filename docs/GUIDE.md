@@ -76,13 +76,15 @@ available for your distribution, you can [build from source](#build-and-run).
 | Fedora 45 | `.rpm` | `sudo dnf install` |
 | Ubuntu 26.04 LTS | `.deb` (amd64) | `sudo apt install` |
 
-For Arch users who prefer to build from source, we also plan to publish
-[`geezer` on the AUR](https://aur.archlinux.org/packages?K=geezer&SeB=N).
+1. Check [GitHub Releases](https://github.com/coxackie/geezer/releases) for the
+   matching package and `SHA256SUMS`. Download both from the same release.
+2. In the download folder, run `sha256sum --check --ignore-missing SHA256SUMS`.
+   Confirm that your package is listed as `OK` before installing it.
+3. Quit Geezer with `Ctrl+Q`. Use your distribution’s install command from
+   the table, followed by a space and the exact filename prefixed with `./`.
+   Open **Geezer** from the app grid or run `geezer`.
 
-Once the beta is published, download the matching file from **Releases → 0.1.0 → Assets**
-on GitHub. Quit any running copy of Geezer with `Ctrl+Q`. In the download folder,
-run the command above followed by a space and the exact filename prefixed with `./`.
-Open **Geezer** from the app grid or run `geezer`.
+On Arch Linux, see also the [`geezer` package on the AUR](https://aur.archlinux.org/packages/geezer).
 
 **Only Arch Linux has been tested manually.** [Automated checks](VALIDATION.md#linux-package-trials)
 on Fedora and Ubuntu development packages covered installation and synthetic audio,

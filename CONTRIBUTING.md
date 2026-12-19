@@ -73,7 +73,7 @@ output and whether it reproduces in other clients.
    extract it and run `sha256sum -c SHA256SUMS`. Inspect the packages and versions.
 8. After approval, push a new tag matching `VERSION` exactly (e.g. `0.1.0`).
    The Native packages workflow rebuilds from the tag, checks clean installs
-   in fresh containers and creates a **draft prerelease** with the source archive,
+   in fresh containers and creates a **draft release** with the source archive,
    three x86-64 packages and `SHA256SUMS`. Review those assets and complete the
    release notes before publishing manually. AUR submission is separate.
 

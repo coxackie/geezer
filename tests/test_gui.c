@@ -14622,6 +14622,10 @@ static void check_release_artwork_viewport(GeezerApplication *application, GtkWi
         scroll_release_batch(window);
         g_assert_true(assert_release_group(groups, 0, "Albums", n) == flow);
     }
+    /* Hold the invalid-URI replies until after scrolling: a delivered failure
+     * clears the URI for retry, independently of viewport cancellation. */
+    g_autoptr(GMainContext) delivery = g_main_context_new();
+    g_main_context_push_thread_default(delivery);
     gtk_adjustment_set_value(discography_scroll(window), 0);
     gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
     GtkPicture *first = GTK_PICTURE(find_widget(GTK_WIDGET(gtk_flow_box_get_child_at_index(flow, 0)), GTK_TYPE_PICTURE));
@@ -14642,11 +14646,14 @@ static void check_release_artwork_viewport(GeezerApplication *application, GtkWi
     GtkWidget *scroll = gtk_widget_get_ancestor(GTK_WIDGET(flow), GTK_TYPE_SCROLLED_WINDOW);
     gtk_widget_add_tick_callback(scroll, scroll_to_last_release, NULL, NULL);
     gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
+    g_main_context_pop_thread_default(delivery);
     g_assert_cmpstr(g_object_get_data(G_OBJECT(last), "geezer-image-uri"), ==, "fixture:last");
     g_assert_true(g_cancellable_is_cancelled(request));
     g_assert_null(gtk_picture_get_paintable(first));
     g_assert_null(g_object_get_data(G_OBJECT(first), "geezer-image-uri"));
     g_object_unref(request);
+    while (g_main_context_iteration(delivery, FALSE)) {}
+    g_assert_null(g_object_get_data(G_OBJECT(last), "geezer-image-uri"));
     geezer_application_test_display_listing(application, NULL, NULL);
 }
 

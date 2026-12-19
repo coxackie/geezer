@@ -1,8 +1,32 @@
 # Validation and known issues
 
-The results below come from development builds. **Validation of the 0.1.0 public
-beta is still pending.** See [Testing](TESTING.md) for how to repeat the checks
-and the [roadmap](ROADMAP.md#release-acceptance) for the release criteria.
+See [Testing](TESTING.md) for how to repeat the checks and the
+[roadmap](ROADMAP.md#release-acceptance) for the release criteria.
+
+## 0.1.0 beta candidate — 19 December 2026
+
+**`make check-release` failed** at `2468e95` on Arch Linux x86-64 (GCC 16.2.1,
+GStreamer 1.28.10, GTK 4.24.2, libadwaita 1.10.0, Mutter 51.2). All 15 non-GUI
+executables passed, including the three playback cases below. The natural pair
+produced exactly 96,000 frames, one transition and one end event.
+
+After 28 GUI passes, `/gui/release-artwork-viewport` expected an invalid fixture
+URI to remain bound. A focused trace showed the URI after the first draw and
+the same request without its URI after the second. The failed-load callback
+clears it to permit retry. This does not demonstrate a failure to load a real
+cover. The remaining 103 ordinary and 11 private-input cases passed separately,
+with no skips.
+
+The corrected fixture holds the failure callbacks until after the viewport
+checks, then verifies that failure clears the URI. It passed on its own on a
+private Mutter display. The full release check was not rerun.
+
+A separate ASan/UBSan build passed 305 configuration, session, artwork and
+controller cases with leak detection and 13 private-display cases without it.
+The stripped executable was 757,176 bytes. GCC warned about the generated
+resource string length. All three native package builds and clean installs
+passed on GitHub Actions. No live-account or manual desktop tests were run
+for this revision. Earlier development results follow.
 
 ## Known playback issues
 
