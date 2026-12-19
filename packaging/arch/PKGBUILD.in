@@ -20,10 +20,6 @@ build() {
     make -C "$pkgname-$pkgver" PREFIX=/usr
 }
 
-check() {
-    make -C "$pkgname-$pkgver" PREFIX=/usr check-dev
-}
-
 package() {
     cd "$pkgname-$pkgver"
     make PREFIX=/usr DESTDIR="$pkgdir" install

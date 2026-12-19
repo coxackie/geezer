@@ -39,5 +39,7 @@ Install the recipe’s build dependencies in the disposable builder only.
   `geezer-0.1.0/debian/` and run `dpkg-buildpackage -b -us -uc -j2` inside
   `geezer-0.1.0/`.
 
-All three recipes run `make check-dev` during a normal build. Keep generated
-files out of Git. Repeat the build from the reviewed revision for publication.
+The Arch recipe builds only the application. CI runs `make check-dev` in a
+separate build directory after packaging. Fedora and Ubuntu run the same
+checks in their recipes. Keep generated files out of Git. Repeat the build
+from the reviewed revision for publication.

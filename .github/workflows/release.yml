@@ -57,6 +57,7 @@ jobs:
           pacman -Syu --noconfirm --needed --noprogressbar "${depends[@]}" "${makedepends[@]}"
           echo 'MAKEFLAGS=-j2' > .makepkg.conf
           runuser -u builder -- makepkg -C --noconfirm
+          runuser -u builder -- make -j2 -C "src/$pkgname-$pkgver" BUILD=build-test check-dev
           cp geezer-[0-9]*.pkg.tar.zst /out/
           BUILD
           docker run --rm -i -e VERSION -v "$PWD/packages:/out:ro" "$image" bash -euo pipefail <<'CHECK'
