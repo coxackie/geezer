@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.18"/>
+  <menu id="primary_menu">
+    <section>
+      <item><attribute name="label">Refresh Library</attribute><attribute name="action">app.refresh-library</attribute></item>
+      <item><attribute name="label">Open Deezer Link…</attribute><attribute name="action">app.open-link</attribute></item>
+    </section>
+    <section>
+      <item><attribute name="label">Preferences</attribute><attribute name="action">app.preferences</attribute></item>
+      <item><attribute name="label">Keyboard Shortcuts</attribute><attribute name="action">app.shortcuts</attribute></item>
+      <item><attribute name="label">About Geezer</attribute><attribute name="action">app.about</attribute></item>
+      <item><attribute name="label">Quit</attribute><attribute name="action">app.quit</attribute></item>
+    </section>
+  </menu>
+  <object class="AdwApplicationWindow" id="window">
+    <property name="title">Geezer</property>
+    <property name="default-width">1100</property>
+    <property name="default-height">780</property>
+    <property name="width-request">680</property>
+    <property name="height-request">520</property>
+    <property name="content">
+      <object class="AdwToastOverlay" id="toasts">
+        <property name="child">
+          <object class="GtkOverlay" id="window_overlay">
+            <property name="child">
+              <object class="AdwToolbarView" id="window_toolbar">
+                <property name="name">window-toolbar</property>
+                <child type="top">
+                  <object class="AdwHeaderBar" id="window_header">
+                    <property name="name">window-header</property>
+                    <property name="title-widget">
+                      <object class="AdwWindowTitle" id="window_title">
+                        <property name="title">Geezer</property>
+                        <property name="subtitle">Your music</property>
+                      </object>
+                    </property>
+                    <child type="start">
+                      <object class="GtkButton" id="back_button">
+                        <property name="name">navigation-back</property>
+                        <property name="icon-name">go-previous-symbolic</property>
+                        <property name="tooltip-text">Back (Alt+Left)</property>
+                        <property name="action-name">app.back</property>
+                        <accessibility><property name="label">Back</property></accessibility>
+                      </object>
+                    </child>
+                    <child type="start">
+                      <object class="GtkButton" id="forward_button">
+                        <property name="name">navigation-forward</property>
+                        <property name="icon-name">go-next-symbolic</property>
+                        <property name="tooltip-text">Forward (Alt+Right)</property>
+                        <property name="action-name">app.forward</property>
+                        <accessibility><property name="label">Forward</property></accessibility>
+                      </object>
+                    </child>
+                    <child type="end">
+                      <object class="GtkMenuButton">
+                        <property name="icon-name">open-menu-symbolic</property>
+                        <property name="menu-model">primary_menu</property>
+                        <property name="primary">True</property>
+                        <property name="tooltip-text">Main Menu</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <property name="content">
+                  <!-- Keep breakpoint sizing below the window's chrome. A bin
+                       with breakpoints does not propagate its child's minimum;
+                       applying that rule to the entire window could allocate
+                       its header wider than the visible surface. -->
+                  <object class="AdwBreakpointBin" id="content_breakpoints">
+                    <property name="name">content-breakpoints</property>
+                    <property name="width-request">680</property>
+                    <property name="height-request">300</property>
+                    <property name="child">
+                      <object class="AdwOverlaySplitView" id="queue_split">
+                        <property name="vexpand">true</property>
+                        <property name="sidebar-position">end</property>
+                        <property name="show-sidebar">false</property>
+                        <property name="pin-sidebar">true</property>
+                        <property name="min-sidebar-width">340</property>
+                        <property name="max-sidebar-width">380</property>
+                        <property name="sidebar-width-fraction">0.3</property>
+                        <property name="content">
+                          <object class="GtkBox" id="body">
+                            <property name="orientation">horizontal</property>
+                            <property name="vexpand">true</property>
+                          </object>
+                        </property>
+                        <property name="sidebar">
+                          <object class="GtkOverlay" id="queue_container">
+                            <property name="name">queue-container</property>
+                            <property name="child">
+                              <object class="GtkStack" id="side_pages">
+                                <child>
+                                  <object class="GtkBox" id="queue_pane">
+                                    <property name="name">queue-pane</property>
+                                    <property name="orientation">vertical</property>
+                                  </object>
+                                </child>
+                              </object>
+                            </property>
+                          </object>
+                        </property>
+                      </object>
+                    </property>
+                    <child>
+                      <object class="AdwBreakpoint" id="queue_breakpoint">
+                        <condition>max-width: 1080sp</condition>
+                        <setter object="queue_split" property="collapsed">true</setter>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+                <child type="bottom">
+                  <object class="GtkBox" id="player_bar">
+                    <property name="name">player-bar</property>
+                    <property name="orientation">vertical</property>
+                    <style><class name="player-bar"/></style>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </property>
+      </object>
+    </property>
+  </object>
+</interface>

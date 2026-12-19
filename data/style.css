@@ -1,0 +1,90 @@
+.accent-swatch { min-width: 14px; min-height: 14px; border: 1px solid alpha(currentColor, 0.35); border-radius: 50%; background-color: var(--accent-bg-color); }
+.accent-swatch.blue { background-color: var(--accent-blue); }
+.accent-swatch.teal { background-color: var(--accent-teal); }
+.accent-swatch.green { background-color: var(--accent-green); }
+.accent-swatch.yellow { background-color: var(--accent-yellow); }
+.accent-swatch.orange { background-color: var(--accent-orange); }
+.accent-swatch.red { background-color: var(--accent-red); }
+.accent-swatch.pink { background-color: var(--accent-pink); }
+.accent-swatch.purple { background-color: var(--accent-purple); }
+.accent-swatch.slate { background-color: var(--accent-slate); }
+.player-bar { padding: 12px 20px 10px; border-top: 1px solid alpha(currentColor, 0.12); }
+.normal-contrast .player-bar { border-top-color: transparent; }
+/* Blur a quarter-size cover before enlarging it, with 25% extra to hide the edges. */
+.player-backdrop picture { transform: scale(0.25); }
+.player-backdrop { opacity: 0.13; filter: blur(4px); transform: scale(5); }
+.catalogue-pane { padding: 16px 20px 12px; background-color: var(--window-bg-color); }
+/* Cover 6/13 of the artwork to leave 7% in the catalogue and at both sidebar midpoints. */
+.normal-contrast #window-toolbar { --pane-mask: alpha(var(--window-bg-color), 0.461538); }
+.normal-contrast .catalogue-pane { background-color: var(--pane-mask); }
+.normal-contrast #browser-list, .normal-contrast #browser-grid { background-color: transparent; }
+.library-sidebar { padding: 12px 8px; }
+.pane-resize-handle { min-width: 8px; }
+.pane-resize-handle:hover { background: alpha(currentColor, 0.06); }
+.pane-resize-handle:focus-visible { background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent); outline: 2px solid var(--accent-color); outline-offset: -2px; }
+.library-sidebar row { border-radius: 8px; padding: 10px 12px; }
+.cover-card { padding: 12px; }
+.cover-card:not(.show-actions) .card-action { opacity: 0; }
+.normal-contrast .cover-card .card-action { transition: opacity 120ms ease-out; }
+.discography-card { padding: 8px; }
+.discography-grid flowboxchild { padding: 0; }
+.cover-art { border-radius: 10px; background: alpha(currentColor, 0.06); }
+button.favourite-button { min-width: 24px; min-height: 24px; padding: 4px; }
+button.card-action { min-width: 24px; min-height: 24px; padding: 4px; }
+.track-row { padding: 8px 12px; }
+.album-tracks > row { padding: 0; }
+.album-tracks > header { padding: 0; }
+.album-disk-heading { padding: 16px 12px 6px; }
+.song-list > row { border-bottom: 0; }
+.album-column-header { padding: 0 12px; }
+.track-row label, .cover-card label { font-feature-settings: "tnum"; }
+.player-title { font-weight: bold; }
+.elapsed { font-feature-settings: "tnum"; font-size: 0.9em; }
+.content-heading { font-size: 1.5em; font-weight: 700; }
+.queue-header { padding: 18px 16px 12px; }
+/* Only docked panes reveal the artwork. A floating panel covers the catalogue. */
+#queue-container { background-color: var(--window-bg-color); }
+.normal-contrast .library-sidebar, .normal-contrast #pane-layout .sidebar-pane { background: transparent; }
+.normal-contrast #library-sidebar, .normal-contrast .sidebar-pane > #queue-container {
+  background: linear-gradient(to bottom, alpha(var(--window-bg-color), 0),
+              var(--pane-mask) 50%, alpha(var(--window-bg-color), 0));
+}
+.lyrics-lines { background: transparent; }
+.lyrics-lines row { padding: 9px 18px; border-radius: 8px; font-size: 1.15em; }
+.normal-contrast .lyrics-lines row label { transition: opacity 180ms ease-out; }
+.normal-contrast .lyrics-lines row:not(.current) label { opacity: 0.76; }
+.lyrics-lines row.current label { font-weight: bold; }
+.queue-source { margin: 0 16px 8px; }
+.queue-source-link { padding: 5px 0; color: var(--accent-color); }
+.queue-source-link:disabled { color: inherit; }
+.queue-list { padding: 0 8px 12px; background: transparent; }
+.queue-list row { padding: 0; border-radius: 8px; }
+.queue-section { margin: 14px 8px 6px; }
+.queue-track { padding: 10px 8px; border-radius: 8px; }
+.queue-current { background: color-mix(in srgb, var(--accent-bg-color) 12%, transparent); }
+.queue-drop-before { box-shadow: inset 0 3px var(--accent-color); }
+.queue-drop-after { box-shadow: inset 0 -3px var(--accent-color); }
+.queue-track label { font-feature-settings: "tnum"; }
+.card-open { padding: 0; }
+.card-title { padding: 0; min-height: 0; }
+.entity-link { padding: 0; min-height: 0; color: var(--accent-color); }
+.entity-link.artist-link, .metadata-caption { min-height: 1.5em; }
+.normal-contrast .metadata-caption:not(.dim-label) { opacity: 0.8; }
+.metadata-caption link { text-decoration-line: underline; }
+.normal-contrast .metadata-caption link:not(:hover) { text-decoration-line: none; }
+.detail-header { padding: 4px 0 8px; }
+.detail-backdrop { opacity: 0; }
+.normal-contrast .detail-backdrop { opacity: 0.18; filter: blur(14px); transform: scale(1.5); }
+.normal-contrast .detail-header {
+  background-image: linear-gradient(to right, var(--window-bg-color), transparent 24px, transparent 25%, var(--window-bg-color)),
+                    linear-gradient(to bottom, var(--window-bg-color), transparent 16%, transparent 50%, var(--window-bg-color));
+}
+.header-actions flowboxchild { padding: 0; }
+.section-heading { margin: 8px 0 2px; }
+.page-notice { padding: 8px 10px; border-radius: 8px; background: alpha(currentColor, 0.05); }
+.search-suggestions { padding: 10px; border-radius: 10px; background: alpha(currentColor, 0.035); }
+.search-suggestion { padding: 7px 10px; }
+.overview-cards flowboxchild { padding: 0; }
+.search-filters flowboxchild { padding: 0; }
+.selection-actions flowboxchild { padding: 0; }
+.selection-check { margin: 6px; padding: 3px; border-radius: 6px; background: @window_bg_color; }

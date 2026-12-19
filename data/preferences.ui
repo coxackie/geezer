@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="AdwPreferencesDialog" id="preferences">
+    <property name="title">Preferences</property>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="name">account</property>
+        <property name="title">Account</property>
+        <property name="icon-name">avatar-default-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">8</property>
+                <child>
+                  <object class="AdwAvatar" id="profile_avatar">
+                    <property name="size">80</property>
+                    <property name="halign">center</property>
+                    <property name="show-initials">True</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel" id="profile_name">
+                    <property name="ellipsize">end</property>
+                    <style><class name="title-2"/></style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="change_account">
+                    <property name="label">Change account</property>
+                    <property name="halign">center</property>
+                    <style><class name="pill"/></style>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup" id="credentials">
+            <child>
+              <object class="AdwPasswordEntryRow" id="arl">
+                <property name="title">ARL token</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="arl_help">
+                <property name="use-markup">True</property>
+                <property name="label"><![CDATA[<a href="geezer:arl-help">How do I find my ARL?</a>]]></property>
+                <property name="margin-top">8</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="connect_account">
+                <property name="label">Save and Connect</property>
+                <property name="halign">center</property>
+                <property name="margin-top">12</property>
+                <style><class name="suggested-action"/><class name="pill"/></style>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title">Streaming</property>
+            <child>
+              <object class="AdwComboRow" id="streaming_quality">
+                <property name="title">Streaming quality</property>
+                <property name="model">
+                  <object class="GtkStringList">
+                    <items>
+                      <item>MP3 128 kbit/s</item>
+                      <item>MP3 320 kbit/s</item>
+                      <item>FLAC</item>
+                    </items>
+                  </object>
+                </property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title">Privacy</property>
+            <child>
+              <object class="AdwSwitchRow" id="send_listening_history">
+                <property name="title">Send listening history to Deezer</property>
+                <property name="subtitle">Report when a track starts and how long you listen.</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSwitchRow" id="private_profile">
+                <property name="title">Private Deezer profile</property>
+                <property name="sensitive">False</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSwitchRow" id="show_lyrics">
+                <property name="title">Show lyrics</property>
+                <property name="subtitle"><![CDATA[While Lyrics is open, <a href="https://lrclib.net/">LRCLIB</a> receives the artist, title, album and duration and sees your IP address.]]></property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="name">appearance</property>
+        <property name="title">Appearance</property>
+        <property name="icon-name">preferences-desktop-appearance-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title">Style</property>
+            <child>
+              <object class="AdwComboRow" id="color_style">
+                <property name="title">Color style</property>
+                <property name="model">
+                  <object class="GtkStringList">
+                    <items>
+                      <item>System</item>
+                      <item>Light</item>
+                      <item>Dark</item>
+                    </items>
+                  </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwComboRow" id="accent_color">
+                <property name="title">Accent color</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title">Window</property>
+            <child>
+              <object class="AdwSwitchRow" id="quit_on_close">
+                <property name="title">Quit on Close</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage" id="playback">
+        <property name="name">playback</property>
+        <property name="title">Playback</property>
+        <property name="icon-name">audio-x-generic-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title">Queue</property>
+            <child>
+              <object class="AdwSwitchRow" id="queue_continuation">
+                <property name="title">Continue playing after the queue ends</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title">Audio</property>
+            <child>
+              <object class="AdwSwitchRow" id="normalise_volume">
+                <property name="title">Normalise track volume</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSwitchRow" id="equaliser_row">
+                <property name="name">eq-enabled</property>
+                <property name="title">Equaliser</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

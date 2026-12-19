@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=local.geezer.Geezer
+Exec=@BINDIR@/geezer --gapplication-service

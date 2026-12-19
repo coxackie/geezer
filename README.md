@@ -1,0 +1,65 @@
+<img align="right" src="data/geezer.svg" width="96" alt="">
+
+# Geezer
+
+**A native Deezer player for GNOME.** Enjoy gapless playback on live albums,
+pick a Flow mix to suit your mood or queue up a few favourites. Close the
+window and keep listening with GNOME’s media controls.
+
+*Geezer is an independent project, not affiliated with Deezer or GNOME.*
+
+**[Install](#install)** · [User guide](docs/GUIDE.md)
+
+![Geezer in light mode with saved albums, the current track and the next four songs in the queue](docs/screenshots/albums.png)
+
+Choose [MP3 at 128 or 320 kbit/s, or lossless FLAC](docs/GUIDE.md#streaming-quality),
+depending on your subscription and the track. Adjust the sound with the
+[ten-band equaliser](docs/GUIDE.md#equaliser).
+
+## Follow the lyrics
+
+Turn on **Show lyrics** in **Preferences → Account → Privacy**, then press
+`Ctrl+L`. Click a line to jump to that part of the song. Geezer sends track
+details to [LRCLIB](docs/GUIDE.md#lyrics) only while the lyrics pane is open.
+
+![Geezer in dark mode showing an album’s track list and synchronised lyrics with the current line in bold](docs/screenshots/lyrics.png)
+
+*Screenshots feature fictional music and original cover art.*
+
+## Connect your account
+
+Open **Preferences → Account** and select **How do I find my ARL?**
+Your ARL is a Deezer session credential. **Treat it like a password and never share it.**
+
+You can [switch between independent accounts](docs/GUIDE.md#switching-accounts),
+each with its own queue. Kids profiles and Family or Duo profiles that share a login aren’t supported.
+
+## Install
+
+The **0.1.0 public beta** is in preparation. We plan to offer these
+[x86-64 packages](docs/GUIDE.md#binary-packages):
+
+| Distribution | Installation options |
+| --- | --- |
+| Arch Linux | `.pkg.tar.zst` or build from source with [`geezer` on the AUR](https://aur.archlinux.org/packages?K=geezer&SeB=N) |
+| Fedora 45 | `.rpm` |
+| Ubuntu 26.04 LTS | `.deb` |
+
+**Only Arch Linux has been tested manually.** Development packages for Fedora and
+Ubuntu passed [automated checks](docs/VALIDATION.md#linux-package-trials) in containers.
+
+### Build from source
+
+Install the [build dependencies](docs/GUIDE.md#build-and-run), then run these
+commands in the source folder to try Geezer without installing it:
+
+```sh
+make
+./build/geezer
+```
+
+---
+
+[Known issues](docs/VALIDATION.md#known-playback-issues) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+
+Copyright © 2026 Geezer contributors. [GNU General Public License v3.0 (GPLv3)](LICENSE), version 3 only.

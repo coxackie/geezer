@@ -1,0 +1,8 @@
+/build/
+/build-*/
+/private/
+/packaging/arch/local/
+*.o
+*.d
+*.core
+core

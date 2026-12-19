@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Geezer
+Comment=Browse and play your Deezer music
+Exec=geezer %U
+Icon=geezer
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Music;Deezer;Albums;Artists;
+StartupNotify=true
+DBusActivatable=true
+X-GNOME-UsesNotifications=true
