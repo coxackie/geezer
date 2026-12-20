@@ -63,4 +63,7 @@ make
 
 [Release notes](CHANGELOG.md) · [Known issues](docs/VALIDATION.md#known-playback-issues) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
+**Use of AI:** Geezer’s design, planning and implementation decisions are
+human-led. AI tools are used extensively to write the code.
+
 Copyright © 2026 Geezer contributors. [GNU General Public License v3.0 (GPLv3)](LICENSE), version 3 only.
