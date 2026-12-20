@@ -1,5 +1,3 @@
-<img align="right" src="data/geezer.svg" width="40" alt="">
-
 # Geezer
 
 **A native Deezer player for GNOME.** Enjoy gapless playback on live albums,
