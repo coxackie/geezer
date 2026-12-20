@@ -57,6 +57,13 @@ make
 ./build/geezer
 ```
 
+## Acknowledgements
+
+Thanks to the people behind [dzr](https://github.com/yne/dzr) and
+[Sonora](https://github.com/sonorahq/sonora). The simplicity of dzr’s terminal
+player first inspired the idea of a lightweight Deezer client for GNOME.
+Sonora helped shape Geezer’s interface.
+
 ---
 
 [Release notes](CHANGELOG.md) · [Known issues](docs/VALIDATION.md#known-playback-issues) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
