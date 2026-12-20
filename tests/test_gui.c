@@ -50,7 +50,7 @@ static void resource_element(GMarkupParseContext *context, const gchar *element,
 static void test_resources(void)
 {
     GError *error = NULL;
-    GBytes *xml = g_resources_lookup_data("/local/geezer/Geezer/window.ui",
+    GBytes *xml = g_resources_lookup_data(GEEZER_APP_PATH "/window.ui",
                                           G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
     g_assert_no_error(error);
     g_assert_nonnull(xml);
@@ -82,7 +82,7 @@ static void test_resources(void)
     g_hash_table_unref(objects);
     g_bytes_unref(xml);
 
-    GBytes *css = g_resources_lookup_data("/local/geezer/Geezer/style.css",
+    GBytes *css = g_resources_lookup_data(GEEZER_APP_PATH "/style.css",
                                           G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
     g_assert_no_error(error);
     contents = g_bytes_get_data(css, &length);
@@ -95,7 +95,7 @@ static void test_resources(void)
     const gchar *icons[] = {"geezer-heart-outline-symbolic", "geezer-heart-filled-symbolic"};
     GBytes *previous = NULL;
     for (guint i = 0; i < G_N_ELEMENTS(icons); ++i) {
-        gchar *path = g_strdup_printf("/local/geezer/Geezer/icons/scalable/actions/%s.svg", icons[i]);
+        gchar *path = g_strdup_printf(GEEZER_APP_PATH "/icons/scalable/actions/%s.svg", icons[i]);
         GBytes *svg = g_resources_lookup_data(path, G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
         g_free(path);
         g_assert_no_error(error);
@@ -532,7 +532,7 @@ static void assert_window(GeezerApplication *application, GtkWindow *window)
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(window)));
     g_assert_true(gtk_window_get_application(window) == GTK_APPLICATION(application));
     g_assert_cmpstr(gtk_window_get_title(window), ==, "Geezer");
-    g_assert_cmpstr(gtk_window_get_icon_name(window), ==, "geezer");
+    g_assert_cmpstr(gtk_window_get_icon_name(window), ==, GEEZER_APP_ID);
     g_assert_cmpuint(g_list_length(gtk_application_get_windows(GTK_APPLICATION(application))), ==, 1);
     const GType types[] = {ADW_TYPE_TOAST_OVERLAY, ADW_TYPE_WINDOW_TITLE, ADW_TYPE_OVERLAY_SPLIT_VIEW,
                            GTK_TYPE_SEARCH_ENTRY, GTK_TYPE_LIST_VIEW,
@@ -5174,7 +5174,8 @@ static GeezerApplication *new_window_fixture(void)
         if (g_file_test(state, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK)) remove_tree(state);
     }
     GeezerApplication *application = geezer_application_new(TRUE);
-    g_assert_cmpstr(g_application_get_application_id(G_APPLICATION(application)), ==, GEEZER_APP_ID);
+    g_assert_cmpstr(g_application_get_application_id(G_APPLICATION(application)), ==, "io.github.coxackie.Geezer");
+    g_assert_cmpstr(g_application_get_resource_base_path(G_APPLICATION(application)), ==, GEEZER_APP_PATH);
     /* Never acquire a running user's application or MPRIS name. */
     g_application_set_application_id(G_APPLICATION(application), NULL);
     g_application_set_flags(G_APPLICATION(application), G_APPLICATION_HANDLES_OPEN | G_APPLICATION_NON_UNIQUE);
@@ -5204,6 +5205,7 @@ static void check_about(GeezerApplication *app, GtkWindow *window)
     g_action_group_activate_action(G_ACTION_GROUP(app), "about", NULL);
     AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ABOUT_DIALOG(dialog));
+    g_assert_cmpstr(adw_about_dialog_get_application_icon(ADW_ABOUT_DIALOG(dialog)), ==, GEEZER_APP_ID);
     g_assert_cmpint(adw_about_dialog_get_license_type(ADW_ABOUT_DIALOG(dialog)), ==, GTK_LICENSE_GPL_3_0_ONLY);
     adw_dialog_force_close(dialog);
 }

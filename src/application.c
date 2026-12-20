@@ -7323,7 +7323,7 @@ static void mpris_snapshot(gpointer data, GeezerMprisState *state)
     state->volume = geezer_player_get_volume(player);
     if (item) {
         g_snprintf(self->mpris_track_path, sizeof self->mpris_track_path,
-                   "/local/geezer/Geezer/track/s%" G_GUINT64_FORMAT "_t%" G_GUINT64_FORMAT,
+                   GEEZER_APP_PATH "/track/s%" G_GUINT64_FORMAT "_t%" G_GUINT64_FORMAT,
                    self->listener_generation, item->serial);
         state->track_path = self->mpris_track_path;
         state->title = item->track->title;
@@ -7543,7 +7543,7 @@ static void action_about(GSimpleAction *action, GVariant *parameter, gpointer da
     GeezerApplication *self = data;
     adw_show_about_dialog(GTK_WIDGET(self->window),
                           "application-name", "Geezer",
-                          "application-icon", GEEZER_ICON_NAME,
+                          "application-icon", GEEZER_APP_ID,
                           "version", GEEZER_VERSION,
                           "comments", "A native music browser and player for GNOME.",
                           "copyright", "© 2026 Geezer contributors",
@@ -7655,13 +7655,13 @@ static void sync_caption_contrast(AdwStyleManager *style, GParamSpec *spec G_GNU
 static void create_window(GeezerApplication *self)
 {
     g_clear_handle_id(&self->trim_source, g_source_remove);
-    GtkBuilder *builder = gtk_builder_new_from_resource("/local/geezer/Geezer/window.ui");
+    GtkBuilder *builder = gtk_builder_new_from_resource(GEEZER_APP_PATH "/window.ui");
     self->window = GTK_WINDOW(gtk_builder_get_object(builder, "window"));
     gtk_window_set_application(self->window, GTK_APPLICATION(self));
     AdwStyleManager *style = adw_style_manager_get_for_display(gtk_widget_get_display(GTK_WIDGET(self->window)));
     sync_caption_contrast(style, NULL, GTK_WIDGET(self->window));
     g_signal_connect_object(style, "notify::high-contrast", G_CALLBACK(sync_caption_contrast), self->window, 0);
-    gtk_window_set_icon_name(self->window, GEEZER_ICON_NAME);
+    gtk_window_set_icon_name(self->window, GEEZER_APP_ID);
     self->toasts = ADW_TOAST_OVERLAY(gtk_builder_get_object(builder, "toasts"));
     self->window_title = ADW_WINDOW_TITLE(gtk_builder_get_object(builder, "window_title"));
     self->queue_split = ADW_OVERLAY_SPLIT_VIEW(gtk_builder_get_object(builder, "queue_split"));

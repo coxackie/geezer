@@ -2,6 +2,7 @@
 #include "accounts.h"
 #include "control_hint.h"
 #include "equaliser_ui.h"
+#include "identity.h"
 #include <string.h>
 
 /* Only the application owns this object. The controller outlives it; the
@@ -160,7 +161,7 @@ static void edit_arl(GeezerPreferences *self, const gchar *id)
      * page destroys the entry, so every visit starts blank and masked. */
     g_autoptr(GtkBuilder) builder = gtk_builder_new();
     const gchar *objects[] = {"credentials", NULL};
-    gtk_builder_add_objects_from_resource(builder, "/local/geezer/Geezer/preferences.ui", objects, NULL);
+    gtk_builder_add_objects_from_resource(builder, GEEZER_APP_PATH "/preferences.ui", objects, NULL);
     GtkWidget *text = setup_credentials(self, builder, id);
     gtk_button_set_label(GTK_BUTTON(gtk_builder_get_object(builder, "connect_account")), id ? "Save" : "Add account");
     push_accounts_page(self, id ? "Change ARL" : "Add account",
@@ -676,7 +677,7 @@ static void show_preferences(GeezerPreferences *self, gboolean account)
     if (!self->window) g_application_activate(G_APPLICATION(self->app));
     if (!self->window || self->quitting || self->account_task) return;
     if (!self->builder) {
-        GtkBuilder *builder = self->builder = gtk_builder_new_from_resource("/local/geezer/Geezer/preferences.ui");
+        GtkBuilder *builder = self->builder = gtk_builder_new_from_resource(GEEZER_APP_PATH "/preferences.ui");
         g_object_bind_property(self->account_avatar, "custom-image", gtk_builder_get_object(builder, "profile_avatar"),
                                "custom-image", G_BINDING_SYNC_CREATE);
         g_signal_connect_object(gtk_builder_get_object(builder, "change_account"), "clicked", G_CALLBACK(show_accounts), self, G_CONNECT_SWAPPED);

@@ -130,7 +130,7 @@ static void setup(Fixture *fixture, gconstpointer user_data)
     g_dbus_connection_set_exit_on_close(fixture->server, FALSE);
     g_dbus_connection_set_exit_on_close(fixture->client, FALSE);
     g_strlcpy(fixture->loop, "None", sizeof fixture->loop);
-    g_strlcpy(fixture->track_path, "/local/geezer/Geezer/track/s7_t1", sizeof fixture->track_path);
+    g_strlcpy(fixture->track_path, GEEZER_APP_PATH "/track/s7_t1", sizeof fixture->track_path);
     fixture->state = (GeezerMprisState) {
         .status = "Playing", .loop = fixture->loop,
         .can_next = TRUE, .can_previous = TRUE, .can_play = TRUE,
@@ -224,7 +224,7 @@ static void test_metadata(Fixture *fixture, gconstpointer data)
     g_assert_cmpstr(g_variant_get_string(value, NULL), ==, "Geezer");
     g_variant_unref(value);
     value = get(fixture, ROOT_INTERFACE, "DesktopEntry");
-    g_assert_cmpstr(g_variant_get_string(value, NULL), ==, GEEZER_APP_ID);
+    g_assert_cmpstr(g_variant_get_string(value, NULL), ==, "io.github.coxackie.Geezer");
     g_variant_unref(value);
     value = get(fixture, ROOT_INTERFACE, "CanRaise");
     g_assert_true(g_variant_get_boolean(value));
@@ -325,7 +325,7 @@ static void test_seeking(Fixture *fixture, gconstpointer data)
     invoke(fixture, PLAYER_INTERFACE, "Seek", g_variant_new("(x)", G_MININT64), TRUE);
     g_assert_cmpint(fixture->sought, ==, 0);
     invoke(fixture, PLAYER_INTERFACE, "SetPosition",
-        g_variant_new("(ox)", "/local/geezer/track/stale", (gint64)2000000), TRUE);
+        g_variant_new("(ox)", GEEZER_APP_PATH "/track/stale", (gint64)2000000), TRUE);
     g_assert_cmpuint(fixture->seek_count, ==, 2);
     invoke(fixture, PLAYER_INTERFACE, "SetPosition",
         g_variant_new("(ox)", fixture->state.track_path, (gint64)2500123), TRUE);
@@ -522,16 +522,16 @@ static void test_occurrences(Fixture *fixture, gconstpointer data)
         PROPERTIES, "PropertiesChanged", GEEZER_MPRIS_PATH, NULL,
         G_DBUS_SIGNAL_FLAGS_NONE, properties_signal, fixture, NULL);
     /* Like the application, reuse one path buffer for two plays of the same song. */
-    g_strlcpy(fixture->track_path, "/local/geezer/Geezer/track/s7_t2", sizeof fixture->track_path);
+    g_strlcpy(fixture->track_path, GEEZER_APP_PATH "/track/s7_t2", sizeof fixture->track_path);
     GVariant *metadata = changed_metadata(fixture, 1);
     const char *path, *url;
     g_assert_true(g_variant_lookup(metadata, "mpris:trackid", "&o", &path));
-    g_assert_cmpstr(path, ==, "/local/geezer/Geezer/track/s7_t2");
+    g_assert_cmpstr(path, ==, "/io/github/coxackie/Geezer/track/s7_t2");
     g_assert_true(g_variant_lookup(metadata, "xesam:url", "&s", &url));
     g_assert_cmpstr(url, ==, "https://www.deezer.com/track/1");
     g_variant_unref(metadata);
     invoke(fixture, PLAYER_INTERFACE, "SetPosition",
-           g_variant_new("(ox)", "/local/geezer/Geezer/track/s7_t1", (gint64)1), TRUE);
+           g_variant_new("(ox)", GEEZER_APP_PATH "/track/s7_t1", (gint64)1), TRUE);
     g_assert_cmpuint(fixture->seek_count, ==, 0);
 
     fixture->state.length_us = -1;

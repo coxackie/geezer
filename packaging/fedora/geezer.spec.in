@@ -49,18 +49,18 @@ manage playlists and listen with gapless playback and a ten-band equaliser.
 %make_install PREFIX=%{_prefix}
 
 %check
-desktop-file-validate %{buildroot}%{_datadir}/applications/local.geezer.Geezer.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.coxackie.Geezer.desktop
 %make_build check-dev
 
 %files
 %license LICENSE
 %doc README.md
 %{_bindir}/geezer
-%{_datadir}/applications/local.geezer.Geezer.desktop
-%{_datadir}/dbus-1/services/local.geezer.Geezer.service
-%{_datadir}/icons/hicolor/scalable/apps/geezer.svg
-%{_datadir}/icons/hicolor/symbolic/apps/geezer-symbolic.svg
-%{_datadir}/metainfo/local.geezer.Geezer.metainfo.xml
+%{_datadir}/applications/io.github.coxackie.Geezer.desktop
+%{_datadir}/dbus-1/services/io.github.coxackie.Geezer.service
+%{_datadir}/icons/hicolor/scalable/apps/io.github.coxackie.Geezer.svg
+%{_datadir}/icons/hicolor/symbolic/apps/io.github.coxackie.Geezer-symbolic.svg
+%{_datadir}/metainfo/io.github.coxackie.Geezer.metainfo.xml
 
 %changelog
 * @RPM_DATE@ coxackie <22049642+coxackie@users.noreply.github.com> - @VERSION@-@PKGREL@

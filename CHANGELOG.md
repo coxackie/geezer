@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Geezer’s desktop ID is now `io.github.coxackie.Geezer`. Quit the old version
+with `Ctrl+Q` before upgrading. You may need to pin Geezer again and recheck
+notification preferences. Accounts, queues and settings stay in place.
+
 ## 0.1.0 — First public beta
 
 - Browse your Deezer library, search the catalogue and explore Flow mixes.

@@ -33,7 +33,7 @@ jobs:
             exit 1
           fi
           grep -Fx "#define GEEZER_VERSION \"$version\"" src/identity.h
-          grep -F "<release version=\"$version\"" data/local.geezer.Geezer.metainfo.xml
+          grep -F "<release version=\"$version\"" data/io.github.coxackie.Geezer.metainfo.xml
           {
             echo "VERSION=$version"
             echo "RELEASE=$version-$revision"

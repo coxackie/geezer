@@ -21,10 +21,10 @@ notes are not current instructions. When adding public documentation, check
 - One application process, C11, GTK4/libadwaita for the interface and GStreamer
   for playback. Project regression tests are C programs. Keep the current
   dependencies and minimum versions unless a change is explicitly justified.
-- Application ID and launcher: `local.geezer.Geezer` and
-  `local.geezer.Geezer.desktop`. Icon names: `geezer` and `geezer-symbolic`.
-  Preserve the approved orange footprint/wave artwork. A publisher-owned ID
-  can be chosen later; do not invent one.
+- Use `io.github.coxackie.Geezer` for the application, desktop entry, D-Bus
+  activation, AppStream and installed icons (append `-symbolic` for the symbolic
+  icon). Preserve the approved orange footprint/wave artwork and the independent
+  MPRIS name `org.mpris.MediaPlayer2.geezer`.
 - One player, one active listener. In `$HOME/.config/geezer/`, `global` holds
   shared preferences and `active-id`; each canonical decimal Deezer `USER_ID`
   names one file with ARL, quality, history and lyrics preferences, name and public `art-uri`.

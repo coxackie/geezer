@@ -5,6 +5,7 @@ PREFIX ?= /usr/local
 BUILD ?= build
 RUNNER ?=
 VERSION = 0.1.0
+APP_ID := io.github.coxackie.Geezer
 PACKAGES = gtk4 libadwaita-1 gio-2.0 gstreamer-1.0 gstreamer-base-1.0 libcurl libcrypto libpng libjpeg libcjson libxml-2.0
 CPPFLAGS += -Isrc $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
 CPPFLAGS += -DGDK_VERSION_MIN_REQUIRED=GDK_VERSION_4_18 -DGDK_VERSION_MAX_ALLOWED=GDK_VERSION_4_18
@@ -154,13 +155,13 @@ check-release: check-core
 
 install: $(BUILD)/geezer
 	install -Dm755 $(BUILD)/geezer $(DESTDIR)$(PREFIX)/bin/geezer
-	install -Dm644 data/local.geezer.Geezer.desktop $(DESTDIR)$(PREFIX)/share/applications/local.geezer.Geezer.desktop
-	install -Dm644 data/geezer.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/geezer.svg
-	install -Dm644 data/geezer-symbolic.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/geezer-symbolic.svg
-	install -Dm644 data/local.geezer.Geezer.metainfo.xml $(DESTDIR)$(PREFIX)/share/metainfo/local.geezer.Geezer.metainfo.xml
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/applications data/$(APP_ID).desktop
+	install -Dm644 data/geezer.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+	install -Dm644 data/geezer-symbolic.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/metainfo data/$(APP_ID).metainfo.xml
 	install -d $(DESTDIR)$(PREFIX)/share/dbus-1/services
-	sed 's|@BINDIR@|$(PREFIX)/bin|g' data/local.geezer.Geezer.service.in > $(DESTDIR)$(PREFIX)/share/dbus-1/services/local.geezer.Geezer.service
-	chmod 644 $(DESTDIR)$(PREFIX)/share/dbus-1/services/local.geezer.Geezer.service
+	sed 's|@BINDIR@|$(PREFIX)/bin|g' data/$(APP_ID).service.in > $(DESTDIR)$(PREFIX)/share/dbus-1/services/$(APP_ID).service
+	chmod 644 $(DESTDIR)$(PREFIX)/share/dbus-1/services/$(APP_ID).service
 
 clean:
 	rm -rf $(BUILD)

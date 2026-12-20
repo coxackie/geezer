@@ -47,7 +47,7 @@ output and whether it reproduces in other clients.
 ## Prepare a release
 
 1. Update `VERSION` in `Makefile`, `GEEZER_VERSION` in `src/identity.h` and the
-   AppStream release in `data/local.geezer.Geezer.metainfo.xml`. Check package
+   AppStream release in `data/io.github.coxackie.Geezer.metainfo.xml`. Check package
    versions against the release. Reset `PKGREL` to `1` for each new `VERSION`.
 2. Check the changelog, installation instructions, user guide and validation
    report against that candidate. Keep historical evidence labelled with the
