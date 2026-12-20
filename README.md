@@ -1,4 +1,4 @@
-<img align="right" src="data/geezer.svg" width="96" alt="">
+<img align="right" src="data/geezer.svg" width="40" alt="">
 
 # Geezer
 
