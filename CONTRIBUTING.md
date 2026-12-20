@@ -60,7 +60,7 @@ output and whether it reproduces in other clients.
    touching the host installation. Check launcher, icons, service and licenses.
 5. Inspect the source inputs before packaging. `make dist` includes the documents
    listed in `DIST_DOCS` in `Makefile` and walks `src/`, `tests/` and `data/`,
-   including ignored files there. Keep local records in the ignored `private/`
+   including ignored files there. Keep local records in the ignored `.private/`
    directory, outside these inputs. Back them up separately; Git won't restore them.
 6. Run `make package-inputs` from the reviewed release checkout. Verify the
    [source archive and recipes](packaging/README.md#source-archive) and confirm

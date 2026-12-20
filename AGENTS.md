@@ -11,7 +11,7 @@ The architecture guide explains why the current design works. A roadmap
 entry is not a request to implement it. The current user request takes
 precedence over this file.
 
-Keep local maintenance records in the ignored `private/` directory, out of
+Keep local maintenance records in the ignored `.private/` directory, out of
 commits and distributions. Never remove them during build cleanup. Historical
 notes are not current instructions. When adding public documentation, check
 `DIST_DOCS` in `Makefile` and the links in the extracted source archive.
