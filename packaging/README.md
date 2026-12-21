@@ -43,3 +43,26 @@ The Arch recipe builds only the application. CI runs `make check-dev` in a
 separate build directory after packaging. Fedora and Ubuntu run the same
 checks in their recipes. Keep generated files out of Git. Repeat the build
 from the reviewed revision for publication.
+
+## Experimental Flatpak (GitHub only)
+
+Run **Actions → Experimental Flatpak → Run workflow** on the desired revision.
+This is independent of native packaging and never creates a tag or release.
+The workflow builds the `make dist` archive with the GNOME 51 SDK, then installs
+and tests the x86-64 bundle in a fresh user installation without the SDK.
+The audio checks use synthetic media, not a real output or Deezer account.
+
+Download `geezer-flatpak-x86_64` within seven days. Extract the ZIP into an
+empty directory and quit native Geezer with `Ctrl+Q` before testing. From that
+directory, with Flatpak installed:
+
+```sh
+sha256sum -c SHA256SUMS
+flatpak install --user ./geezer-experimental-*.flatpak
+flatpak run io.github.coxackie.Geezer
+```
+
+The bundle points to Flathub for the runtime, not for Geezer updates. It uses
+separate accounts and settings, but shares the native player's MPRIS name.
+Check real playback, media controls, cover art, closing and reopening the window,
+and session restore before considering the bundle for a release.

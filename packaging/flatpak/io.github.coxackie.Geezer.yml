@@ -1,0 +1,46 @@
+app-id: io.github.coxackie.Geezer
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: geezer
+finish-args:
+  - --share=network
+  - --socket=pulseaudio
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --own-name=org.mpris.MediaPlayer2.geezer
+
+modules:
+  - name: cjson
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - -DENABLE_CJSON_TEST=OFF
+      - -DENABLE_CUSTOM_COMPILER_FLAGS=OFF
+    post-install:
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/LICENSE" /app/share/licenses/io.github.coxackie.Geezer/cJSON/LICENSE
+    cleanup:
+      - /include
+      - /lib/cmake
+      - /lib/pkgconfig
+    sources:
+      - type: archive
+        url: https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.19.tar.gz
+        sha256: 7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562
+
+  - name: geezer
+    buildsystem: simple
+    build-commands:
+      - make -j2 PREFIX=/app install
+      - install -Dm644 LICENSE /app/share/licenses/io.github.coxackie.Geezer/LICENSE
+    run-tests: true
+    test-commands:
+      - make -j2 check-dev build/test_session
+      - ./build/test_session
+      # Keep the probes in the build tree, never in the exported app.
+      - install -Dt probes build/test_player /usr/bin/gst-inspect-1.0 /usr/bin/gst-launch-1.0
+    sources:
+      - type: archive
+        path: geezer.tar.gz

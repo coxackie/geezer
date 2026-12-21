@@ -1,0 +1,82 @@
+name: Experimental Flatpak
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      APP_ID: io.github.coxackie.Geezer
+      FLATHUB: https://dl.flathub.org/repo/flathub.flatpakrepo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the source archive and Flatpak tools
+        run: |
+          make dist DIST_FILE=geezer.tar.gz
+          cp "packaging/flatpak/$APP_ID.yml" build/
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream-compose dbus-daemon
+          install -d -m700 "$RUNNER_TEMP/runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
+
+      - name: Build and test with the GNOME SDK
+        working-directory: build
+        run: |
+          flatpak remote-add --user flathub "$FLATHUB"
+          flatpak-builder --user --install-deps-from=flathub --assumeyes --jobs=2 \
+            --keep-build-dirs --disable-rofiles-fuse --repo=repo --default-branch=experimental \
+            app "$APP_ID.yml"
+          mkdir assets
+          flatpak build-bundle --runtime-repo="$FLATHUB" repo \
+            "assets/geezer-experimental-${GITHUB_SHA:0:12}-x86_64.flatpak" "$APP_ID" experimental
+
+      - name: Install the bundle without the SDK and check the runtime
+        working-directory: build
+        env:
+          FLATPAK_USER_DIR: ${{ runner.temp }}/consumer
+        run: |
+          flatpak install --user -y --bundle assets/*.flatpak
+          flatpak info --user --show-runtime "$APP_ID" | grep -Fx org.gnome.Platform/x86_64/51
+          flatpak info --user --show-permissions "$APP_ID"
+          version=$(sed -n 's/^#define GEEZER_VERSION "\(.*\)"/\1/p' ../src/identity.h)
+          dbus-run-session -- flatpak run --user "$APP_ID" --version | grep -Fx "Geezer $version"
+          share=$(flatpak info --user --show-location "$APP_ID")/files/share
+          test -s "$share/applications/$APP_ID.desktop"
+          test -s "$share/dbus-1/services/$APP_ID.service"
+          test -s "$share/icons/hicolor/scalable/apps/$APP_ID.svg"
+          test -s "$share/metainfo/$APP_ID.metainfo.xml"
+
+          # Only these test launches see the SDK-built executables, not its libraries or plugins.
+          probes=$(realpath .flatpak-builder/build/geezer/probes)
+          probe() {
+            dbus-run-session -- flatpak run --user --unshare=network --filesystem="$probes:ro" \
+              --command="$probes/$1" "$APP_ID" "${@:2}"
+          }
+          probe gst-inspect-1.0 --exists pulsesink
+          probe gst-launch-1.0 -q audiotestsrc num-buffers=64 ! flacenc ! flacparse ! flacdec \
+            ! audioconvert ! audioamplify ! equalizer-10bands ! fakesink
+          probe test_player -p /player/encrypted-mp3-info-padding -p /player/native-gapless-pair \
+            -p /player/native-stopped-replay -p /player/native-replacement-seek
+
+      - name: Checksum the tested bundle
+        working-directory: build/assets
+        run: sha256sum -- *.flatpak > SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: geezer-flatpak-x86_64
+          path: build/assets/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
