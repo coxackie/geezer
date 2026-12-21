@@ -26,7 +26,8 @@ jobs:
           make dist DIST_FILE=geezer.tar.gz
           cp "packaging/flatpak/$APP_ID.yml" build/
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils appstream-compose dbus-daemon
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils \
+            appstream-compose librsvg2-common dbus-daemon
           install -d -m700 "$RUNNER_TEMP/runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
 
