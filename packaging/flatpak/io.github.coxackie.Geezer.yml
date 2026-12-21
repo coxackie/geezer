@@ -17,6 +17,7 @@ modules:
     buildsystem: cmake-ninja
     config-opts:
       - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - -DCMAKE_INSTALL_LIBDIR=lib
       - -DENABLE_CJSON_TEST=OFF
       - -DENABLE_CUSTOM_COMPILER_FLAGS=OFF
     post-install:
