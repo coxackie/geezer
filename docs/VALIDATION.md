@@ -3,6 +3,29 @@
 See [Testing](TESTING.md) for how to repeat the checks and the
 [roadmap](ROADMAP.md#release-acceptance) for the release criteria.
 
+## 0.1.1 beta candidate — 21 December 2026
+
+A clean build of `27fa156` with the 0.1.1 release metadata passed
+**`make -j2 check-release`** in one run on Arch Linux x86-64 (GCC 16.2.1,
+GTK 4.24.2, libadwaita 1.10.0, GStreamer 1.28.10, cJSON 1.7.19, Mutter 51.2).
+All 15 non-GUI executables and 144 GUI cases passed. The 11 input cases
+deferred from the first GUI pass each ran on a fresh private compositor and
+session bus. No skips remained. The artwork viewport regression and the three
+[playback cases](#known-playback-issues) passed; the natural pair delivered
+exactly 96,000 frames. These results do not rule out intermittent stalls.
+
+The staged launcher and AppStream tree passed `desktop-file-validate` and
+`appstreamcli validate-tree --no-net --strict` (1.2.4). AppStream noted the
+capital letter in the desktop ID. GCC warned about the generated resource
+string length. The stripped executable was 757,176 bytes.
+
+On an earlier native development build, the maintainer confirmed the icon and
+background notification with a matching desktop entry installed. The shortened
+notification text was tested automatically, not visually. The [experimental
+Flatpak run](https://github.com/coxackie/geezer/actions/runs/50756355054) at
+`412d8bd` predates the combined release workflow and the notification. Neither
+trial verifies the final release packages or an installed upgrade.
+
 ## 0.1.0 beta candidate — 19 December 2026
 
 **`make check-release` failed** at `2468e95` on Arch Linux x86-64 (GCC 16.2.1,

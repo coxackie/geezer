@@ -71,7 +71,7 @@ output and whether it reproduces in other clients.
    revision to rehearse the [package builds](packaging/README.md#building-packages)
    without creating a release. Download the `release` artifact within seven days,
    extract it and run `sha256sum -c SHA256SUMS`. Inspect the packages and versions.
-8. After approval, push a new tag matching `VERSION` exactly (e.g. `0.1.0`).
+8. After approval, push a new tag matching `VERSION` exactly (no `v` prefix).
    The workflow rebuilds from the tag, checks clean installs and creates a
    **draft release** with the source archive, three native x86-64 packages,
    the [Flatpak bundle](packaging/README.md#flatpak-github-only) and `SHA256SUMS`.

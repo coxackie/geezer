@@ -5,8 +5,8 @@ below are checks and open questions, not promises of new features.
 
 ## Release acceptance
 
-Run [`make check-release`](TESTING.md#release-make-check-release) on the **0.1.0
-public beta** candidate. Record the revision, runtime versions, failures, skips and limits in
+Run [`make check-release`](TESTING.md#release-make-check-release) on each release
+candidate. Record the revision, runtime versions, failures, skips and limits in
 [Validation](VALIDATION.md). Live account checks require permission.
 
 - **Accounts and resume:** verify [two-listener isolation and recovery](TESTING.md#multi-account-acceptance),
@@ -29,7 +29,8 @@ public beta** candidate. Record the revision, runtime versions, failures, skips 
   allocator retention. Compare like-for-like builds; aim for a stripped binary below 1 MB.
 - **Distribution:** verify the guide and changelog. Build the [Arch package](../packaging/README.md)
   in a clean chroot and repeat the [Fedora and Ubuntu trials](VALIDATION.md#linux-package-trials)
-  on the release candidate. Check installation, desktop launch and live playback on
+  on the release candidate. Verify the [Flatpak bundle](../packaging/README.md#flatpak-github-only)
+  in the release rehearsal. Check installation, desktop launch and live playback on
   each [target distribution](GUIDE.md#binary-packages). Review the applicable service
   terms and rights to distribute code, artwork and examples before publication.
 

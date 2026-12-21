@@ -93,7 +93,9 @@ not desktop integration or live Deezer playback.
 ### Flatpak
 
 On x86-64 Linux with Flatpak installed, download the `.flatpak` file and
-`SHA256SUMS` from the same [GitHub release](https://github.com/coxackie/geezer/releases). Verify the checksum as above and quit any running copy of Geezer with `Ctrl+Q`. In the download folder, substitute the exact filename for `geezer-VERSION-x86_64.flatpak`:
+`SHA256SUMS` from the same [GitHub release](https://github.com/coxackie/geezer/releases).
+Verify the checksum as above and quit any running copy of Geezer with `Ctrl+Q`.
+In the download folder, substitute the exact filename for `geezer-VERSION-x86_64.flatpak`:
 
 ```sh
 flatpak install --user ./geezer-VERSION-x86_64.flatpak

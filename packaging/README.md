@@ -21,8 +21,8 @@ separately. A package build is not a playback test.
 In a clean, full checkout run `make package-inputs`. This runs `make dist` and
 renders the public recipes under `build/packaging/`. `VERSION` and `PKGREL` come
 from the Makefile. The changelog date uses `SOURCE_DATE_EPOCH` or the latest
-commit time. The release tag must match `VERSION` exactly, e.g. `0.1.0`.
-Attach the exact `geezer-0.1.0.tar.gz` from `make dist`, not GitHub’s automatic
+commit time. The release tag must match `VERSION` exactly, without a `v` prefix.
+Attach the exact `geezer-<version>.tar.gz` from `make dist`, not GitHub’s automatic
 source download.
 
 Give each isolated builder a fresh copy of the archive and generated directory.
@@ -36,8 +36,8 @@ Install the recipe’s build dependencies in the disposable builder only.
   generate `.SRCINFO` with `makepkg --printsrcinfo`.
 - **Fedora 45:** run `rpmbuild -bb --define "_sourcedir $PWD" packaging/fedora/geezer.spec`.
 - **Ubuntu 26.04 LTS:** extract the archive, copy `packaging/debian/` to
-  `geezer-0.1.0/debian/` and run `dpkg-buildpackage -b -us -uc -j2` inside
-  `geezer-0.1.0/`.
+  `geezer-<version>/debian/` and run `dpkg-buildpackage -b -us -uc -j2` inside
+  `geezer-<version>/`.
 
 The Arch recipe builds only the application. CI runs `make check-dev` in a
 separate build directory after packaging. Fedora and Ubuntu run the same
