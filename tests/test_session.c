@@ -95,7 +95,7 @@ static void save_window(const GeezerSessionLayout *layout)
 
 static void assert_window(GeezerSessionLayout expected)
 {
-    GeezerSessionLayout got = {1, 2, TRUE, 0.5};
+    GeezerSessionLayout got = {1, 2, TRUE, 0.5, TRUE};
     GError *error = NULL;
     g_assert_true(geezer_window_load(&got, &error));
     g_assert_no_error(error);
@@ -103,11 +103,12 @@ static void assert_window(GeezerSessionLayout expected)
     g_assert_cmpfloat(got.queue_width, ==, expected.queue_width);
     g_assert_cmpint(got.queue_open, ==, expected.queue_open);
     g_assert_cmpfloat(got.volume, ==, expected.volume);
+    g_assert_cmpint(got.background_notice_sent, ==, expected.background_notice_sent);
 }
 
 static void reject_window_load(void)
 {
-    GeezerSessionLayout layout = {1, 2, TRUE, 0.5};
+    GeezerSessionLayout layout = {1, 2, TRUE, 0.5, TRUE};
     g_autoptr(GError) error = NULL;
     g_assert_false(geezer_window_load(&layout, &error));
     g_assert_nonnull(error);
@@ -115,6 +116,7 @@ static void reject_window_load(void)
     g_assert_cmpfloat(layout.navigation_width, ==, 0);
     g_assert_cmpfloat(layout.queue_width, ==, 0);
     g_assert_false(layout.queue_open);
+    g_assert_false(layout.background_notice_sent);
     g_assert_cmpfloat(layout.volume, ==, 1);
     g_assert_false(geezer_window_load(&layout, NULL));
 }
@@ -142,7 +144,7 @@ static void locations(Fixture *f, gconstpointer unused)
     g_autoptr(GError) error = NULL;
     g_autoptr(GeezerSession) s = geezer_session_new();
     s->account_id = g_strdup("12");
-    GeezerSessionLayout defaults = { .volume = 1 }, layout = {240.25, 320.625, TRUE, 0};
+    GeezerSessionLayout defaults = { .volume = 1 }, layout = {240.25, 320.625, TRUE, 0, FALSE};
     g_unsetenv("HOME"); /* A valid XDG base is sufficient on its own. */
     g_assert_null(geezer_session_load("12", &error));
     g_assert_no_error(error);
@@ -208,7 +210,7 @@ static void isolation(Fixture *f, gconstpointer unused)
     b->account_id = g_strdup("12345678901234567890123456789012");
     add_item(a, 5, "20");
     a->cursor = 0; a->resumable = TRUE; a->position_us = 17000; a->flow = TRUE;
-    GeezerSessionLayout layout = {240, 300, TRUE, 0.75};
+    GeezerSessionLayout layout = {240, 300, TRUE, 0.75, TRUE};
     save_window(&layout);
     save_ok(a);
     g_assert_null(geezer_session_load(b->account_id, &error));
@@ -219,6 +221,7 @@ static void isolation(Fixture *f, gconstpointer unused)
     g_assert_true(g_file_get_contents(other, &empty, NULL, NULL));
     g_assert_null(strstr(empty, "\"volume\""));
     g_assert_null(strstr(empty, "\"queue_open\""));
+    g_assert_null(strstr(empty, "\"background_notice_sent\""));
     g_assert_null(strstr(empty, "\"navigation_width\""));
     g_assert_null(strstr(empty, "\"queue_width\""));
     add_item(b, 5, "30");
@@ -303,7 +306,7 @@ static void roundtrip(Fixture *f, gconstpointer unused)
     track->source_title = g_strdup("Search results"); track->duration_us = G_MAXINT64;
     track->cover_id = g_strdup(cover_id);
     track->source_position = G_MAXUINT; track->source_occurrence = 1;
-    GeezerSessionLayout layout = {0, 312.5, TRUE, 0.20000000000000004};
+    GeezerSessionLayout layout = {0, 312.5, TRUE, 0.20000000000000004, TRUE};
 
     mode_t mask = umask(0);
     save_ok(s);
@@ -505,13 +508,14 @@ static void atomic_empty(Fixture *f, gconstpointer unused)
 static void atomic_window(Fixture *f, gconstpointer unused)
 {
     (void)unused;
-    GeezerSessionLayout layout = {250, 320, FALSE, 0.75};
+    GeezerSessionLayout layout = {250, 320, FALSE, 0.75, FALSE};
     save_window(&layout);
     g_assert_false(g_file_test(f->path, G_FILE_TEST_EXISTS));
     int fd = open(f->window, O_RDONLY);
     g_assert_cmpint(fd, >=, 0);
     layout.queue_open = TRUE;
     layout.volume = 0;
+    layout.background_notice_sent = TRUE;
     /* A restrictive umask must not make the replacement unreadable. */
     mode_t mask = umask(0777);
     save_window(&layout);
@@ -582,11 +586,13 @@ static void optional_layout(Fixture *f, gconstpointer unused)
 {
     (void)unused;
     static const struct { const gchar *json; GeezerSessionLayout expected; } cases[] = {
-        {"{\"version\":1,\"volume\":1}", {0, 0, FALSE, 1}},
-        {"{\"version\":1,\"volume\":0,\"queue_open\":true}", {0, 0, TRUE, 0}},
-        {"{\"version\":1,\"volume\":0.5,\"navigation_width\":-1,\"queue_width\":310.5,\"queue_open\":1}", {0, 310.5, FALSE, 0.5}},
-        {"{\"version\":1,\"volume\":1,\"navigation_width\":230.25,\"queue_width\":1e100}", {230.25, 0, FALSE, 1}},
-        {"{\"version\":1,\"volume\":1,\"navigation_width\":1e999,\"queue_width\":\"320\",\"queue_open\":true}", {0, 0, TRUE, 1}}
+        {"{\"version\":1,\"volume\":1}", {0, 0, FALSE, 1, FALSE}},
+        {"{\"version\":1,\"volume\":1,\"background_notice_sent\":1}", {0, 0, FALSE, 1, FALSE}},
+        {"{\"version\":1,\"volume\":1,\"background_notice_sent\":true}", {0, 0, FALSE, 1, TRUE}},
+        {"{\"version\":1,\"volume\":0,\"queue_open\":true}", {0, 0, TRUE, 0, FALSE}},
+        {"{\"version\":1,\"volume\":0.5,\"navigation_width\":-1,\"queue_width\":310.5,\"queue_open\":1}", {0, 310.5, FALSE, 0.5, FALSE}},
+        {"{\"version\":1,\"volume\":1,\"navigation_width\":230.25,\"queue_width\":1e100}", {230.25, 0, FALSE, 1, FALSE}},
+        {"{\"version\":1,\"volume\":1,\"navigation_width\":1e999,\"queue_width\":\"320\",\"queue_open\":true}", {0, 0, TRUE, 1, FALSE}}
     };
     g_assert_cmpint(g_mkdir_with_parents(f->dir, 0700), ==, 0);
     g_assert_true(g_file_set_contents(f->path, fixture_json, -1, NULL));
@@ -604,7 +610,7 @@ static void optional_layout(Fixture *f, gconstpointer unused)
 static void invalid_window(Fixture *f, gconstpointer unused)
 {
     (void)unused;
-    GeezerSessionLayout layout = {230, 320.25, TRUE, 0.625};
+    GeezerSessionLayout layout = {230, 320.25, TRUE, 0.625, FALSE};
     save_window(&layout);
     reject_window_save(NULL);
     const gdouble volumes[] = {NAN, INFINITY, -0.1, 1.01};
@@ -617,7 +623,7 @@ static void invalid_window(Fixture *f, gconstpointer unused)
     layout.navigation_width = NAN;
     layout.queue_width = G_MAXDOUBLE;
     save_window(&layout);
-    assert_window((GeezerSessionLayout){0, 0, TRUE, 0.625});
+    assert_window((GeezerSessionLayout){0, 0, TRUE, 0.625, FALSE});
     const gchar *bad[] = {
         "", "false", "{", "{\"volume\":1}", "{\"version\":2,\"volume\":1}", "{\"version\":1}",
         "{\"version\":1,\"volume\":\"CANARY\"}", "{\"version\":1,\"volume\":1e99}",
@@ -822,7 +828,7 @@ static void numeric_locale(Fixture *f, gconstpointer unused)
     save_ok(s);
     g_autoptr(GeezerSession) loaded = load_ok(s->account_id);
     g_assert_cmpuint(loaded->items->len, ==, 1);
-    GeezerSessionLayout layout = {240.125, 340.75, TRUE, 0.123456789012345};
+    GeezerSessionLayout layout = {240.125, 340.75, TRUE, 0.123456789012345, FALSE};
     save_window(&layout);
     assert_window(layout);
     g_assert_true(uselocale(previous) == comma);

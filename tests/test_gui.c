@@ -11960,6 +11960,65 @@ static void test_pending_preference(void)
     run_display_fixture_full(check_pending_preference, TRUE);
 }
 
+/* GNotification has no public action getters. Capture the two actions on
+ * the actual notice and never send fixture notifications to the desktop. */
+static guint background_sent, background_withdrawn;
+
+void __wrap_g_notification_set_default_action(GNotification *notice, const gchar *action)
+{ g_object_set_data_full(G_OBJECT(notice), "default", g_strdup(action), g_free); }
+
+void __wrap_g_notification_add_button(GNotification *notice, const gchar *label, const gchar *action)
+{ g_object_set_data_full(G_OBJECT(notice), label, g_strdup(action), g_free); }
+
+void __wrap_g_application_send_notification(GApplication *app, const gchar *id, GNotification *notice)
+{
+    if (g_str_equal(id, "playback-error")) return;
+    g_assert_cmpstr(id, ==, "background-playback");
+    g_assert_null(gtk_application_get_windows(GTK_APPLICATION(app)));
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(notice), "default"), ==, "app.present");
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(notice), "Quit"), ==, "app.quit");
+    ++background_sent;
+}
+
+void __wrap_g_application_withdraw_notification(GApplication *app G_GNUC_UNUSED, const gchar *id)
+{
+    g_assert_cmpstr(id, ==, "background-playback");
+    g_assert_cmpuint(background_withdrawn, <, background_sent);
+    ++background_withdrawn;
+}
+
+static void close_paused(GeezerApplication *app, GtkWindow *window)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    connect_playback_account(controller);
+    play_fixture_track(controller);
+    geezer_controller_pause(controller);
+    g_assert_true(geezer_controller_active(controller));
+    if (!background_sent) {
+        gtk_window_close(window);
+        g_action_group_activate_action(G_ACTION_GROUP(app), "present", NULL);
+        window = gtk_application_get_active_window(GTK_APPLICATION(app));
+        gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
+        g_assert_cmpuint(background_sent, ==, 0); /* Reopened before the close idle. */
+    }
+    gtk_window_close(window);
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    g_assert_cmpuint(background_sent, ==, 1);
+    g_assert_cmpint(geezer_controller_state(controller), ==, GEEZER_PLAYER_PAUSED);
+}
+
+static void test_background_notice(void)
+{
+    if (!require_gui_display()) return;
+    if (!g_test_subprocess()) { trap_gui_fixture(); return; }
+    /* The fixture activates app.quit with no window. A second application
+     * reads the same shared window state, not the old controller's flags. */
+    run_display_fixture_full(close_paused, TRUE);
+    g_assert_cmpuint(background_withdrawn, ==, 1);
+    run_display_fixture_full(close_paused, TRUE);
+    g_assert_cmpuint(background_withdrawn, ==, 1);
+}
+
 static void stop_in_background(GeezerApplication *app, gpointer data G_GNUC_UNUSED)
 {
     GtkWindow *window = gtk_application_get_active_window(GTK_APPLICATION(app));
@@ -11997,6 +12056,7 @@ static void test_background_preferences(void)
     g_signal_connect_after(app, "activate", G_CALLBACK(stop_in_background), NULL);
     char *args[] = {"geezer-background-test", NULL};
     g_assert_cmpint(g_application_run(G_APPLICATION(app), 1, args), ==, 0);
+    g_assert_cmpuint(background_sent, ==, 0); /* Stopped before the close idle. */
     GeezerConfig saved = {0};
     g_assert_true(geezer_profile_load("42", &saved, NULL));
     g_assert_true(saved.disable_listening_history);
@@ -14829,6 +14889,13 @@ static gboolean check_playback_session(gpointer data)
         if (gtk_application_get_windows(app) || geezer_controller_position(controller) <= run->background_position)
             return G_SOURCE_CONTINUE;
         g_assert_cmpint(geezer_controller_state(controller), ==, GEEZER_PLAYER_PLAYING);
+        if (!background_sent) return G_SOURCE_CONTINUE;
+        g_assert_cmpuint(background_withdrawn, ==, 0);
+        g_action_group_activate_action(G_ACTION_GROUP(app), "present", NULL);
+        g_assert_cmpuint(background_withdrawn, ==, 1);
+        gtk_window_close(gtk_application_get_active_window(app));
+        while (g_main_context_iteration(NULL, FALSE)) {}
+        g_assert_cmpuint(background_sent, ==, 1); /* Already explained this session. */
         g_application_activate(G_APPLICATION(app));
         run->reopened = TRUE;
     }
@@ -14986,6 +15053,8 @@ static void run_session_launch(gconstpointer data)
     g_assert_cmpint(g_application_run(G_APPLICATION(run.app), args[1] ? 2 : 1, args), ==, 0);
     g_assert_true(run.checked);
     g_assert_false(geezer_application_failed(run.app));
+    g_assert_cmpuint(background_sent, ==, run.phase == SESSION_OPEN ? 1 : 0);
+    g_assert_cmpuint(background_withdrawn, ==, background_sent);
 
     /* Check each exit before the next launch: neither an idle shutdown nor a
      * stale snapshot from the previous track can stand in for a playing close. */
@@ -15937,6 +16006,7 @@ int main(int argc, char **argv)
     g_test_add_data_func("/gui/account-removal/inactive", "43", test_account_removal_rollback);
     g_test_add_func("/gui/preferences/reopen-pending", test_pending_preference);
     g_test_add_func("/gui/preferences/background-stop", test_background_preferences);
+    g_test_add_func("/gui/background-notice", test_background_notice);
     g_test_add_func("/gui/preferences/accent-color", test_accent_color);
     g_test_add_func("/gui/preferences/queue-continuation", test_queue_continuation);
     g_test_add_func("/gui/preferences/normalise-volume", test_normalise_volume);

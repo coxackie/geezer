@@ -201,10 +201,12 @@ Choose a swatch to change Geezer’s accent without changing the desktop.
 The **System** swatch always shows the desktop accent. High Contrast temporarily
 uses the system styling without changing your saved accent.
 
-**Appearance → Window → Quit on Close** is off by default, so closing the main
-window can leave music playing in the background. Turn it on to make closing
-the window do the same as **Quit** (`Ctrl+Q`), including saving playback for
-the next launch. The choice takes effect without restarting.
+**Appearance → Window → Quit on Close** is off by default. Closing the window
+keeps an active session running, even if you paused the music. The first time
+this happens, Geezer sends a desktop notification. Click it to reopen the window
+or select **Quit** to exit. Turn on **Quit on Close** to make closing the window
+do the same as **Quit** (`Ctrl+Q`), including saving playback for the next launch.
+The choice takes effect without restarting.
 
 ### Privacy
 
@@ -497,9 +499,10 @@ use MPRIS.
 Geezer saves playback state in `$XDG_STATE_HOME/geezer/` (normally
 `~/.local/state/geezer/`):
 
-- `window` shares master volume, preferred Library and Queue pane widths and
-  whether Queue was open. A narrow window can temporarily shrink or hide a pane
-  without losing its preferred width.
+- `window` shares master volume, preferred Library and Queue pane widths,
+  whether Queue was open and whether Geezer sent the background notification.
+  A narrow window can temporarily shrink or hide a pane without losing its
+  preferred width.
 - `<id>.json` stores one listener’s queue, current occurrence and position,
   Shuffle, Repeat and Flow, including the mood or genre for the next batch.
   It contains track IDs and display metadata, including

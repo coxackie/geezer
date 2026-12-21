@@ -18,7 +18,7 @@ Verify a new credential before saving it.
 | --- | --- |
 | `$XDG_CONFIG_HOME/geezer/global` | `active-id` (last selection), colour style and accent, Quit on Close, queue continuation, EQ including preamp and named presets, and volume normalisation. |
 | `$XDG_CONFIG_HOME/geezer/<id>` | ARL, preferred streaming quality, listening history and lyrics preferences, display name and public avatar `art-uri`. |
-| `$XDG_STATE_HOME/geezer/window` | Shared pane widths, Queue visibility and master volume. |
+| `$XDG_STATE_HOME/geezer/window` | Shared pane widths, Queue visibility, master volume and whether the background notice was sent. |
 | `$XDG_STATE_HOME/geezer/<id>.json` | That listener’s committed queue, current occurrence, position, shuffle, repeat and Flow. No credentials, stream URLs or pending jobs. |
 
 `XDG_CONFIG_HOME` defaults to `~/.config` and `XDG_STATE_HOME` to `~/.local/state`.

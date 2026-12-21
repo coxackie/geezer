@@ -33,6 +33,7 @@ typedef struct {
     gdouble navigation_width, queue_width;
     gboolean queue_open;
     gdouble volume; /* Master volume, 0..1; defaults to 1. */
+    gboolean background_notice_sent;
 } GeezerSessionLayout;
 
 typedef struct {

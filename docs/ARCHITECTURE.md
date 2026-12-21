@@ -83,6 +83,11 @@ Close** use `request_quit()`. When playback ends without a window, pending
 preferences need that same path **even if there are no listening reports**:
 otherwise an opt-out queued behind another edit can be lost at exit.
 
+After the window closes, an idle callback checks that playback is still active
+before sending the one-time background notice. Reopening or quitting cancels
+the callback or withdraws the notice. GNotification does not report dismissal,
+so the shared window state records dispatch, not confirmed delivery.
+
 Quit flushes the EQ debounce, takes the playback snapshot before stopping,
 and lets the main context deliver outstanding saves and reports. The final
 session write shares the five-second deadline; it does not get a second grace
@@ -324,7 +329,8 @@ bookmark for an ordinary resolve on Play; neither retries in the background.
 `$XDG_STATE_HOME/geezer/` (default `~/.local/state/geezer/`):
 
 - `window` is independent of sign-in. It stores preferred pane widths in sp
-  (zero means automatic), Queue visibility and master volume.
+  (zero means automatic), Queue visibility, master volume and whether the
+  background notice was sent.
 - `<id>.json` requires a matching `account_id` even for an empty queue. Every
   occurrence requires a Deezer track ID. The controller checks the verified
   listener again before restoring; restore neither starts audio nor sets volume.

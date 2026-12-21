@@ -121,7 +121,7 @@ below use the [private display](#focused-private-display) unless noted.
 | --- | --- | --- |
 | Native playback | `test_player`: `/player/native-gapless-pair`, `/player/native-pending-identity`, `/player/native-delayed-seek`; `test_controller`: `/controller/gapless` | Output crosses once. Neither an early successor nor a late seek can move the wrong track’s clock. |
 | Decoder handling and teardown | `test_player`: `/player/encrypted-mp3-info-padding`, `/player/native-stopped-replay`, `/player/native-replacement-seek`, `/player/dispose-paused-pipeline` | Check timing and sample counts, replay, seek completion and release of the native pipeline, not just its wrapper. |
-| Account, save or exit order | `test_gui`: `/gui/preferences/background-stop`, `/gui/window-quit`, `/gui/playback-session`; [account cases](#multi-account-acceptance) | A queued privacy edit reaches disk without a test hold. Restore only the verified listener and never autoplay. |
+| Account, save or exit order | `test_gui`: `/gui/background-notice`, `/gui/preferences/background-stop`, `/gui/window-quit`, `/gui/playback-session`; [account cases](#multi-account-acceptance) | A queued privacy edit reaches disk without a test hold. Restore only the verified listener and never autoplay. |
 | Worker admission | `test_controller`: `/controller/reads`, `/controller/listening`; `test_listening` | Hold workers and their delivery separately. Check cancellation, reentrant shutdown and exactly one completion per tracked batch. |
 | Service requests and writes | `test_service`: `/service/request-allocation-failures`, `/service/playlist`, `/service/playlist/create`; `test_controller`: `/controller/playlist` | No partial dispatch, guessed ownership or repeated write after a lost reply. |
 | Browsing and Find | `test_gui`: `/gui/local-find/long-sort`, `/gui/artist-panes/card-lifetime`, `/gui/catalogue-row-ownership`, `/gui/playlist-album-link` | A late duplicate stays selected. Escape restores the ordinary prefix; hidden views release their rows. |
@@ -287,8 +287,11 @@ of a run rather than treating “no diagnostics” as proof.
 8. Close the window during playback, inspect desktop MPRIS controls/cover art,
    try multimedia keys and reopen from the launcher. Check there is one process
    and one dock icon. Verify Geezer appears in GNOME Notifications settings.
-   Registration is not delivery: notifications are for background errors, not
-   track changes. Record delivery as untested unless you observe such a notice.
+   With fresh window state, check that the first background close sends a
+   notice. Click it to reopen. Close again and check that it does not repeat,
+   including after a restart. With separate fresh state, try the notice’s
+   **Quit** button and verify session restore. Check background errors separately;
+   registration and automated action checks do not prove desktop delivery.
    Quit and confirm the process exits after bounded cleanup.
 9. If authorized to use an account, check a reversible favourite action and
    listening-history reporting. Do not automate account mutations merely to

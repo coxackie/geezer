@@ -65,7 +65,7 @@ static void geezer_row_class_init(GeezerRowClass *klass)
 }
 static void geezer_row_init(GeezerRow *row) { (void)row; }
 
-enum { LAYOUT_NAV = 1, LAYOUT_QUEUE = 2, LAYOUT_OPEN = 4, LAYOUT_VOLUME = 8, LAYOUT_ALL = 15 };
+enum { LAYOUT_NAV = 1, LAYOUT_QUEUE = 2, LAYOUT_OPEN = 4, LAYOUT_VOLUME = 8, LAYOUT_NOTICE = 16, LAYOUT_ALL = 31 };
 
 typedef struct {
     guint count, drawn; /* Metadata examined and cards built for the current query. */
@@ -207,7 +207,8 @@ struct _GeezerApplication {
     GCancellable *mpris_art_cancel;
     guint64 mpris_art_generation, mpris_art_serial;
     gboolean mpris_art_retry;
-    guint quit_source, trim_source;
+    guint quit_source, background_source;
+    gboolean background_notice_live;
     gint64 quit_deadline;
     gboolean quit_pending, quit_hold;
     guint64 queue_revision;
@@ -6881,6 +6882,7 @@ static void merge_layout(GeezerSessionLayout *dest, const GeezerSessionLayout *s
     if (fields & LAYOUT_QUEUE) dest->queue_width = src->queue_width;
     if (fields & LAYOUT_OPEN) dest->queue_open = src->queue_open;
     if (fields & LAYOUT_VOLUME) dest->volume = src->volume;
+    if (fields & LAYOUT_NOTICE) dest->background_notice_sent = src->background_notice_sent;
 }
 
 static void playback_read(GTask *task, GParamSpec *spec, GeezerApplication *self)
@@ -7272,17 +7274,35 @@ static gboolean pending_exit_work(GeezerApplication *self)
            (self->controller && geezer_controller_listening_pending(self->controller));
 }
 
-#ifdef __GLIBC__
-/* Let GTK destroy the window before returning unused heap pages to the OS. */
-static gboolean trim_background(gpointer data)
+/* Wait for GTK to destroy the window. A quick reopen or stop needs no notice. */
+static gboolean enter_background(gpointer data)
 {
     GeezerApplication *self = data;
-    self->trim_source = 0;
-    if (!self->window && !self->quit_pending && geezer_controller_active(self->controller))
-        malloc_trim(0);
+    self->background_source = 0;
+    if (self->window || self->quit_pending || !geezer_controller_active(self->controller)) return G_SOURCE_REMOVE;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+    if ((self->layout_fields & LAYOUT_NOTICE) && !self->layout.background_notice_sent &&
+        g_application_get_dbus_connection(G_APPLICATION(self))) {
+        g_autoptr(GNotification) notice = g_notification_new("Geezer Is Running in the Background");
+        g_notification_set_body(notice, "You can change this behaviour in Preferences → Appearance → Quit on Close.");
+        g_notification_set_default_action(notice, "app.present");
+        g_notification_add_button(notice, "Quit", "app.quit");
+        self->layout.background_notice_sent = TRUE;
+        self->background_notice_live = TRUE;
+        g_application_send_notification(G_APPLICATION(self), "background-playback", notice);
+    }
     return G_SOURCE_REMOVE;
 }
-#endif
+
+static void leave_background(GeezerApplication *self)
+{
+    g_clear_handle_id(&self->background_source, g_source_remove);
+    if (!self->background_notice_live) return;
+    self->background_notice_live = FALSE;
+    g_application_withdraw_notification(G_APPLICATION(self), "background-playback");
+}
 
 static gboolean window_close(GtkWindow *window, GeezerApplication *self)
 {
@@ -7293,11 +7313,9 @@ static gboolean window_close(GtkWindow *window, GeezerApplication *self)
     /* Close can leave playback running; keep the page for a later Raise. */
     save_page_state(self);
     detach_window(self, window);
-    if (geezer_controller_active(self->controller)) {
-#ifdef __GLIBC__
-        self->trim_source = g_idle_add_full(G_PRIORITY_LOW, trim_background, self, NULL);
-#endif
-    } else if (pending_exit_work(self)) request_quit(self);
+    if (geezer_controller_active(self->controller))
+        self->background_source = g_idle_add_full(G_PRIORITY_LOW, enter_background, self, NULL);
+    else if (pending_exit_work(self)) request_quit(self);
     return FALSE;
 }
 
@@ -7408,6 +7426,7 @@ static void request_quit(GeezerApplication *self)
 {
     if (self->quit_pending || self->shutting_down) return;
     self->quit_pending = TRUE;
+    leave_background(self);
     geezer_preferences_prepare_quit(self->preferences);
     clear_playlist_menu(self);
     reset_mpris_artwork(self, TRUE);
@@ -7654,7 +7673,7 @@ static void sync_caption_contrast(AdwStyleManager *style, GParamSpec *spec G_GNU
 
 static void create_window(GeezerApplication *self)
 {
-    g_clear_handle_id(&self->trim_source, g_source_remove);
+    leave_background(self);
     GtkBuilder *builder = gtk_builder_new_from_resource(GEEZER_APP_PATH "/window.ui");
     self->window = GTK_WINDOW(gtk_builder_get_object(builder, "window"));
     gtk_window_set_application(self->window, GTK_APPLICATION(self));
@@ -7877,7 +7896,7 @@ static void end_session(GeezerApplication *self)
 {
     if (self->shutting_down) return;
     self->shutting_down = TRUE;
-    g_clear_handle_id(&self->trim_source, g_source_remove);
+    leave_background(self);
     if (!self->quit_pending) { /* Last window closed while idle. */
         self->quit_deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
         save_playback(self);

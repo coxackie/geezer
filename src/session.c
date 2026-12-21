@@ -555,6 +555,7 @@ gboolean geezer_window_load(GeezerSessionLayout *layout, GError **error)
     layout->queue_width = width_or_default(cJSON_GetNumberValue(field(root, "queue_width")));
     layout->queue_open = cJSON_IsTrue(field(root, "queue_open"));
     layout->volume = volume;
+    layout->background_notice_sent = cJSON_IsTrue(field(root, "background_notice_sent"));
     return TRUE;
 }
 
@@ -563,9 +564,10 @@ gboolean geezer_window_save(const GeezerSessionLayout *layout, GError **error)
     if (!layout || !valid_volume(layout->volume)) return invalid(error, "Invalid window state");
     gchar nav[G_ASCII_DTOSTR_BUF_SIZE], queue[G_ASCII_DTOSTR_BUF_SIZE], volume[G_ASCII_DTOSTR_BUF_SIZE];
     g_autofree gchar *json = g_strdup_printf("{\"version\":1,\"navigation_width\":%s,\"queue_width\":%s,"
-        "\"queue_open\":%s,\"volume\":%s}",
+        "\"queue_open\":%s,\"volume\":%s,\"background_notice_sent\":%s}",
         g_ascii_dtostr(nav, sizeof nav, width_or_default(layout->navigation_width)),
         g_ascii_dtostr(queue, sizeof queue, width_or_default(layout->queue_width)),
-        layout->queue_open ? "true" : "false", g_ascii_dtostr(volume, sizeof volume, layout->volume));
+        layout->queue_open ? "true" : "false", g_ascii_dtostr(volume, sizeof volume, layout->volume),
+        layout->background_notice_sent ? "true" : "false");
     return update_state(WINDOW_FILE, json, error);
 }

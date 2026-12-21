@@ -110,7 +110,10 @@ $(BUILD)/test_controller: tests/test_controller.c $(CORE)
 
 $(BUILD)/test_gui: tests/test_gui.c $(filter-out src/main.c,$(SOURCES)) $(BUILD)/resources.o
 	@mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DGEEZER_TESTING $(LDFLAGS) -Wl,--wrap=fsync -o $@ $(filter %.c %.o,$^) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DGEEZER_TESTING $(LDFLAGS) -Wl,--wrap=fsync \
+		-Wl,--wrap=g_application_send_notification,--wrap=g_application_withdraw_notification \
+		-Wl,--wrap=g_notification_set_default_action,--wrap=g_notification_add_button \
+		-o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
 test-binaries: $(TESTS)
 

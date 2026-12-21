@@ -5,6 +5,9 @@
 GitHub release builds now include an [x86-64 Flatpak bundle](docs/GUIDE.md#flatpak).
 It keeps accounts and settings separate from native installations.
 
+The first time Geezer stays in the background after you close its window,
+a notification lets you reopen the player or quit.
+
 Geezer’s desktop ID is now `io.github.coxackie.Geezer`. Quit the old version
 with `Ctrl+Q` before upgrading. You may need to pin Geezer again and recheck
 notification preferences.
