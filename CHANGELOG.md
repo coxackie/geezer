@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+GitHub release builds now include an [x86-64 Flatpak bundle](docs/GUIDE.md#flatpak).
+It keeps accounts and settings separate from native installations.
+
 Geezer’s desktop ID is now `io.github.coxackie.Geezer`. Quit the old version
 with `Ctrl+Q` before upgrading. You may need to pin Geezer again and recheck
 notification preferences.

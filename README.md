@@ -34,15 +34,16 @@ each with its own queue. Kids profiles and Family or Duo profiles that share a l
 
 ## Install
 
-Check [GitHub Releases](https://github.com/coxackie/geezer/releases) for the
-**0.1.0 public beta**. Choose the [x86-64 package](docs/GUIDE.md#binary-packages)
-for your distribution or [build from source](#build-from-source).
+Geezer is in **public beta**. Choose an [x86-64 package](docs/GUIDE.md#binary-packages)
+from [GitHub Releases](https://github.com/coxackie/geezer/releases) or
+[build from source](#build-from-source).
 
 | Distribution | Installation options |
 | --- | --- |
 | Arch Linux | `.pkg.tar.zst` · AUR: [`geezer`](https://aur.archlinux.org/packages/geezer) |
 | Fedora 45 | `.rpm` |
 | Ubuntu 26.04 LTS | `.deb` |
+| Linux with Flatpak | [`.flatpak` bundle](docs/GUIDE.md#flatpak) |
 
 **Only Arch Linux has been tested manually.** Development packages for Fedora and
 Ubuntu passed [automated checks](docs/VALIDATION.md#linux-package-trials) in containers.

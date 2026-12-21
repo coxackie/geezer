@@ -67,15 +67,18 @@ output and whether it reproduces in other clients.
    that local records, credentials and build products are absent. Regenerate
    after any input changes. Never replace a published checksum or bypass a
    failed check.
-7. Under **Actions → Native packages → Run workflow**, select the candidate
+7. Under **Actions → Release packages → Run workflow**, select the candidate
    revision to rehearse the [package builds](packaging/README.md#building-packages)
-   without creating a release. Download the `native` artifact within seven days,
+   without creating a release. Download the `release` artifact within seven days,
    extract it and run `sha256sum -c SHA256SUMS`. Inspect the packages and versions.
 8. After approval, push a new tag matching `VERSION` exactly (e.g. `0.1.0`).
-   The Native packages workflow rebuilds from the tag, checks clean installs
-   in fresh containers and creates a **draft release** with the source archive,
-   three x86-64 packages and `SHA256SUMS`. Review those assets and complete the
-   release notes before publishing manually. AUR submission is separate.
+   The workflow rebuilds from the tag, checks clean installs and creates a
+   **draft release** with the source archive, three native x86-64 packages,
+   the [Flatpak bundle](packaging/README.md#flatpak-github-only) and `SHA256SUMS`.
+   If Flatpak fails, the run stays red but a native-only draft can still be
+   created from the `native` artifact. Review the failure and decide whether to
+   omit Flatpak before publishing. Check all assets and complete the release
+   notes before publishing manually. AUR submission is separate.
 
 A failed upload can leave a partial draft. Inspect it before retrying: the
 workflow refuses to replace an existing draft or release. Package checks do

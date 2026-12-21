@@ -44,25 +44,23 @@ separate build directory after packaging. Fedora and Ubuntu run the same
 checks in their recipes. Keep generated files out of Git. Repeat the build
 from the reviewed revision for publication.
 
-## Experimental Flatpak (GitHub only)
+## Flatpak (GitHub only)
 
-Run **Actions → Experimental Flatpak → Run workflow** on the desired revision.
-This is independent of native packaging and never creates a tag or release.
-The workflow builds the `make dist` archive with the GNOME 51 SDK, then installs
-and tests the x86-64 bundle in a fresh user installation without the SDK.
-The audio checks use synthetic media, not a real output or Deezer account.
+**Release packages** passes the `native` artifact to the Flatpak workflow. It
+verifies `SHA256SUMS` and builds from the exact source archive in that artifact.
+The `release` artifact adds `geezer-<version>-x86_64.flatpak` (branch `stable`)
+and its checksum. A manual run rehearses this without creating a release. Only
+new version tags can [create a draft](../CONTRIBUTING.md#prepare-a-release).
+If the Flatpak job fails, the original `native` artifact remains available.
 
-Download `geezer-flatpak-x86_64` within seven days. Extract the ZIP into an
-empty directory and quit native Geezer with `Ctrl+Q` before testing. From that
-directory, with Flatpak installed:
+For a Flatpak-only trial, use **Actions → Flatpak → Run workflow**. This builds
+`make dist` from the selected revision on the `experimental` Flatpak branch.
+Download `geezer-flatpak-x86_64` within seven days. Extract it into an empty
+directory and follow the [Flatpak instructions](../docs/GUIDE.md#flatpak).
 
-```sh
-sha256sum -c SHA256SUMS
-flatpak install --user ./geezer-experimental-*.flatpak
-flatpak run io.github.coxackie.Geezer
-```
-
-The bundle points to Flathub for the runtime, not for Geezer updates. It uses
-separate accounts and settings, but shares the native player's MPRIS name.
-Check real playback, media controls, cover art, closing and reopening the window,
-and session restore before considering the bundle for a release.
+Both paths run tests in the GNOME 51 SDK, then install the bundle in a fresh
+user installation without the SDK. Runtime checks cover the branch, version,
+desktop files, MP3, FLAC, EQ, gapless transitions, replay and seeking. They use
+synthetic media, not an audio device or Deezer account. Recheck [desktop
+integration](../docs/TESTING.md#desktop-acceptance-after-installation) when
+changing the runtime, sandbox permissions or desktop identity.

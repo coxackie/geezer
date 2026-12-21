@@ -67,8 +67,8 @@
 
 ## Binary packages
 
-The **0.1.0 public beta** targets these **x86-64** systems. If a package isn’t
-available for your distribution, you can [build from source](#build-and-run).
+Choose a native **x86-64** package below, use the [Flatpak bundle](#flatpak)
+when available or [build from source](#build-and-run).
 
 | Distribution | Package | Install command |
 | --- | --- | --- |
@@ -89,6 +89,25 @@ On Arch Linux, see also the [`geezer` package on the AUR](https://aur.archlinux.
 **Only Arch Linux has been tested manually.** [Automated checks](VALIDATION.md#linux-package-trials)
 on Fedora and Ubuntu development packages covered installation and synthetic audio,
 not desktop integration or live Deezer playback.
+
+### Flatpak
+
+On x86-64 Linux with Flatpak installed, download the `.flatpak` file and
+`SHA256SUMS` from the same [GitHub release](https://github.com/coxackie/geezer/releases). Verify the checksum as above and quit any running copy of Geezer with `Ctrl+Q`. In the download folder, substitute the exact filename for `geezer-VERSION-x86_64.flatpak`:
+
+```sh
+flatpak install --user ./geezer-VERSION-x86_64.flatpak
+flatpak run io.github.coxackie.Geezer
+```
+
+Flatpak can fetch the GNOME runtime from Flathub. Geezer itself comes from
+GitHub: to update, download, verify and install the new bundle the same way.
+If the launcher or icon is missing after installing Flatpak for the first time,
+log out and back in.
+
+The Flatpak keeps accounts, preferences and playback state separate from a
+native installation. Connect your account again in the app. Both installations
+use the same desktop and media controls, so quit one before starting the other.
 
 ## Build and run
 

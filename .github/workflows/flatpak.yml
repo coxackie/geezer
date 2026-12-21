@@ -1,7 +1,13 @@
-name: Experimental Flatpak
+name: Flatpak
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Geezer version in the native release artifact
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -16,14 +22,33 @@ jobs:
     env:
       APP_ID: io.github.coxackie.Geezer
       FLATHUB: https://dl.flathub.org/repo/flathub.flatpakrepo
+      BRANCH: ${{ inputs.version && 'stable' || 'experimental' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Download the native packages and their source archive
+        if: inputs.version != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native
+          path: build/assets
+
       - name: Prepare the source archive and Flatpak tools
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          make dist DIST_FILE=geezer.tar.gz
+          if [[ -n $RELEASE_VERSION ]]; then
+            (cd build/assets && sha256sum --strict -c SHA256SUMS)
+            cp "build/assets/geezer-$RELEASE_VERSION.tar.gz" build/geezer.tar.gz
+            label=$RELEASE_VERSION
+          else
+            make dist DIST_FILE=geezer.tar.gz
+            mkdir build/assets
+            label="experimental-${GITHUB_SHA:0:12}"
+          fi
+          echo "BUNDLE=geezer-$label-x86_64.flatpak" >> "$GITHUB_ENV"
           cp "packaging/flatpak/$APP_ID.yml" build/
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils \
@@ -36,18 +61,17 @@ jobs:
         run: |
           flatpak remote-add --user flathub "$FLATHUB"
           flatpak-builder --user --install-deps-from=flathub --assumeyes --jobs=2 \
-            --keep-build-dirs --disable-rofiles-fuse --repo=repo --default-branch=experimental \
+            --keep-build-dirs --disable-rofiles-fuse --repo=repo --default-branch="$BRANCH" \
             app "$APP_ID.yml"
-          mkdir assets
-          flatpak build-bundle --runtime-repo="$FLATHUB" repo \
-            "assets/geezer-experimental-${GITHUB_SHA:0:12}-x86_64.flatpak" "$APP_ID" experimental
+          flatpak build-bundle --runtime-repo="$FLATHUB" repo "assets/$BUNDLE" "$APP_ID" "$BRANCH"
 
       - name: Install the bundle without the SDK and check the runtime
         working-directory: build
         env:
           FLATPAK_USER_DIR: ${{ runner.temp }}/consumer
         run: |
-          flatpak install --user -y --bundle assets/*.flatpak
+          flatpak install --user -y --bundle "assets/$BUNDLE"
+          flatpak info --user --show-ref "$APP_ID" | grep -Fx "app/$APP_ID/x86_64/$BRANCH"
           flatpak info --user --show-runtime "$APP_ID" | grep -Fx org.gnome.Platform/x86_64/51
           flatpak info --user --show-permissions "$APP_ID"
           version=$(sed -n 's/^#define GEEZER_VERSION "\(.*\)"/\1/p' ../src/identity.h)
@@ -70,13 +94,15 @@ jobs:
           probe test_player -p /player/encrypted-mp3-info-padding -p /player/native-gapless-pair \
             -p /player/native-stopped-replay -p /player/native-replacement-seek
 
-      - name: Checksum the tested bundle
+      - name: Add the tested bundle and verify the complete asset set
         working-directory: build/assets
-        run: sha256sum -- *.flatpak > SHA256SUMS
+        run: |
+          sha256sum -- "$BUNDLE" >> SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: geezer-flatpak-x86_64
+          name: ${{ inputs.version && 'release' || 'geezer-flatpak-x86_64' }}
           path: build/assets/
           if-no-files-found: error
           retention-days: 7
