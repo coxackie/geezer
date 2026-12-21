@@ -25,11 +25,12 @@ notes are not current instructions. When adding public documentation, check
   activation, AppStream and installed icons (append `-symbolic` for the symbolic
   icon). Preserve the approved orange footprint/wave artwork and the independent
   MPRIS name `org.mpris.MediaPlayer2.geezer`.
-- One player, one active listener. In `$HOME/.config/geezer/`, `global` holds
-  shared preferences and `active-id`; each canonical decimal Deezer `USER_ID`
+- One player, one active listener. Use `$XDG_CONFIG_HOME/geezer/`, defaulting to
+  `$HOME/.config/geezer/` only if `XDG_CONFIG_HOME` is unset, empty or relative.
+  `global` holds shared preferences and `active-id`; each canonical decimal Deezer `USER_ID`
   names one file with ARL, quality, history and lyrics preferences, name and public `art-uri`.
   Preserve other settings and atomic private saves. Manual ARL entry only:
-  no extra credential path, keyring, browser login or environment override.
+  no extra credential path, keyring, browser login or environment credentials.
 - Open **Preferences** from the main menu or `Ctrl+,`, **Account** first.
   First use: inline blank masked ARL, help and **Save and Connect**. Once
   connected, one **Change account** button opens **Accounts**. Mark the active

@@ -70,20 +70,13 @@ static const GeezerProfile *find_profile(GPtrArray *profiles, const gchar *id)
     g_assert_not_reached();
 }
 
-static void test_defaults_and_fixed_path(void)
+static void test_defaults(void)
 {
     reset_home();
     GError *error = NULL;
     GeezerConfig config;
     geezer_config_init(&config);
-    gchar *alternate = g_build_filename(test_home, "alternate", "geezer", NULL);
-    g_assert_cmpint(g_mkdir_with_parents(alternate, 0700), ==, 0);
-    gchar *alternate_file = g_build_filename(alternate, "global", NULL);
-    const gchar *data = "[account]\nactive-id=42\n[appearance]\ncolor-style=dark\n";
-    g_assert_true(g_file_set_contents(alternate_file, data, -1, &error));
-    g_assert_no_error(error);
-    gchar *xdg = g_path_get_dirname(alternate);
-    g_setenv("XDG_CONFIG_HOME", xdg, TRUE);
+
     g_setenv("GEEZER_ARL", token, TRUE);
     g_assert_cmpstr(config.active_id, ==, "");
     g_strlcpy(config.active_id, listener.id, sizeof config.active_id);
@@ -128,8 +121,65 @@ static void test_defaults_and_fixed_path(void)
     g_assert_true(geezer_profile_remove(listener.id, &error));
     g_assert_no_error(error);
     g_assert_false(g_file_test(actual, G_FILE_TEST_EXISTS));
-    g_free(xdg);
-    g_free(alternate_file); g_free(alternate);
+    geezer_config_clear(&config);
+}
+
+static void test_config_home(void)
+{
+    reset_home();
+    const gchar *data = "[account]\nactive-id=42\n";
+    g_autofree gchar *fallback = write_config(data);
+    g_autofree gchar *original = write_file(listener.id, "[account]\nname=Original\n");
+    g_setenv("XDG_CONFIG_HOME", "", TRUE);
+    g_autofree gchar *empty = geezer_config_path(NULL);
+    g_assert_cmpstr(empty, ==, fallback);
+    g_setenv("XDG_CONFIG_HOME", "relative", TRUE);
+    g_autofree gchar *relative = geezer_config_path(NULL);
+    g_assert_cmpstr(relative, ==, fallback);
+
+    g_autofree gchar *base = g_build_filename(test_home, "other config", NULL);
+    g_setenv("XDG_CONFIG_HOME", base, TRUE);
+    g_autofree gchar *global = g_build_filename(base, "geezer", "global", NULL);
+    g_autofree gchar *profile = g_build_filename(base, "geezer", listener.id, NULL);
+    g_autoptr(GError) error = NULL;
+    GeezerConfig config;
+    geezer_config_init(&config);
+    g_assert_true(geezer_config_load(&config, &error));
+    g_assert_cmpstr(config.active_id, ==, "");
+    g_autoptr(GPtrArray) profiles = geezer_profiles_load(&error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(profiles->len, ==, 0);
+    g_assert_false(g_file_test(base, G_FILE_TEST_EXISTS));
+
+    g_free(config.arl); config.arl = g_strdup(token);
+    g_assert_true(geezer_profile_save(&listener, &config, FALSE, &error));
+    g_unsetenv("HOME");
+    g_assert_true(geezer_config_select(listener.id, &error));
+    assert_private(global);
+    assert_private(profile);
+    g_assert_true(geezer_config_load(&config, &error));
+    g_assert_cmpstr(config.active_id, ==, listener.id);
+    g_assert_true(geezer_profile_load(listener.id, &config, &error));
+    g_assert_cmpstr(config.arl, ==, token);
+    g_setenv("HOME", test_home, TRUE);
+    g_assert_true(geezer_profile_remove(listener.id, &error));
+    g_assert_no_error(error);
+    g_assert_false(g_file_test(profile, G_FILE_TEST_EXISTS));
+
+    /* A selected base that is a regular file is an I/O error, not a reason to switch accounts. */
+    g_setenv("XDG_CONFIG_HOME", global, TRUE);
+    g_assert_false(geezer_config_load(&config, &error));
+    g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_NOTDIR);
+    g_clear_error(&error);
+    g_assert_false(geezer_config_save(&config, &error));
+    g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_NOTDIR);
+    g_clear_error(&error);
+    g_assert_false(geezer_profile_remove(listener.id, &error));
+    g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_NOTDIR);
+    g_autofree gchar *untouched = read_file(fallback);
+    g_autofree gchar *account = read_file(original);
+    g_assert_cmpstr(untouched, ==, data);
+    g_assert_cmpstr(account, ==, "[account]\nname=Original\n");
     geezer_config_clear(&config);
 }
 
@@ -1057,7 +1107,8 @@ int main(int argc, char **argv)
     gchar *original_home = g_strdup(g_getenv("HOME"));
     gchar *original_xdg = g_strdup(g_getenv("XDG_CONFIG_HOME"));
     gchar *original_arl = g_strdup(g_getenv("GEEZER_ARL"));
-    g_test_add_func("/config/fixed-path-and-defaults", test_defaults_and_fixed_path);
+    g_test_add_func("/config/defaults", test_defaults);
+    g_test_add_func("/config/xdg-config-home", test_config_home);
     g_test_add_func("/config/roundtrip-and-permissions", test_roundtrip_permissions);
     g_test_add_func("/config/profile-isolation", test_profile_isolation);
     g_test_add_func("/config/bad-ids", test_bad_ids);

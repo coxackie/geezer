@@ -16,13 +16,15 @@ Verify a new credential before saving it.
 
 | File | Contents |
 | --- | --- |
-| `~/.config/geezer/global` | `active-id` (last selection), colour style and accent, Quit on Close, queue continuation, EQ including preamp and named presets, and volume normalisation. |
-| `~/.config/geezer/<id>` | ARL, preferred streaming quality, listening history and lyrics preferences, display name and public avatar `art-uri`. |
+| `$XDG_CONFIG_HOME/geezer/global` | `active-id` (last selection), colour style and accent, Quit on Close, queue continuation, EQ including preamp and named presets, and volume normalisation. |
+| `$XDG_CONFIG_HOME/geezer/<id>` | ARL, preferred streaming quality, listening history and lyrics preferences, display name and public avatar `art-uri`. |
 | `$XDG_STATE_HOME/geezer/window` | Shared pane widths, Queue visibility and master volume. |
 | `$XDG_STATE_HOME/geezer/<id>.json` | That listener’s committed queue, current occurrence, position, shuffle, repeat and Flow. No credentials, stream URLs or pending jobs. |
 
-`XDG_STATE_HOME` defaults to `~/.local/state`. Discover profiles by canonical ID
-filename, not a separate registry. Keep writes atomic and private (`0600`).
+`XDG_CONFIG_HOME` defaults to `~/.config` and `XDG_STATE_HOME` to `~/.local/state`.
+Ignore empty or relative values. Use only the selected configuration directory,
+even if it is empty or inaccessible. Discover profiles by canonical ID filename,
+not a separate registry. Keep writes atomic and private (`0600`).
 Shared artwork records live directly in `$XDG_CACHE_HOME/geezer/artwork/`;
 removing a profile does not erase shared thumbnails. Keep MPRIS exports separate.
 

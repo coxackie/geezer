@@ -4,7 +4,12 @@
 
 Geezer’s desktop ID is now `io.github.coxackie.Geezer`. Quit the old version
 with `Ctrl+Q` before upgrading. You may need to pin Geezer again and recheck
-notification preferences. Accounts, queues and settings stay in place.
+notification preferences.
+
+Geezer now honours `XDG_CONFIG_HOME` for accounts and preferences. The default
+remains `~/.config/geezer/`. If you use a different configuration directory,
+Geezer reads only `$XDG_CONFIG_HOME/geezer/` and leaves the old files untouched.
+Playback state and artwork locations are unchanged.
 
 ## 0.1.0 — First public beta
 

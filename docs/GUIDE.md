@@ -155,13 +155,16 @@ and one active listener.
   only that local profile and queue, not the Deezer account. Removing the active
   account stops playback without selecting another listener.
 
-In `~/.config/geezer/`, `global` holds shared preferences
-and the selected account ID (`active-id`). Each `<id>` file, named for the
-verified decimal Deezer user ID, holds the ARL, streaming quality, listening
-history and lyrics preferences, display name and public avatar URI (`art-uri`). Saves are
-atomic and private (`0600`). Keep these files out of source control and bug
-reports. `$HOME` must be absolute; `XDG_CONFIG_HOME` and environment credentials
-do not override this location.
+Geezer stores accounts and preferences in `$XDG_CONFIG_HOME/geezer/`. If
+`XDG_CONFIG_HOME` is unset, empty or relative, Geezer uses `$HOME/.config/geezer/`
+instead. The selected base directory must be absolute.
+
+`global` holds shared preferences and the selected account ID (`active-id`).
+Each `<id>` file, named for the verified decimal Deezer user ID, holds the ARL,
+streaming quality, listening history and lyrics preferences, display name and
+public avatar URI (`art-uri`). Saves are atomic and private (`0600`). Geezer
+never reads credentials from environment variables. Keep these files out of
+source control and bug reports.
 
 ## Preferences
 

@@ -75,10 +75,13 @@ void geezer_config_clear(GeezerConfig *config)
 
 static gchar *config_path(const gchar *name, GError **error)
 {
+    const gchar *base = g_getenv("XDG_CONFIG_HOME");
+    if (base && g_path_is_absolute(base))
+        return g_build_filename(base, "geezer", name, NULL);
     const gchar *home = g_getenv("HOME");
-    if (!home || !*home || !g_path_is_absolute(home)) {
+    if (!home || !g_path_is_absolute(home)) {
         g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
-                            "HOME must be set to an absolute directory");
+                            "Configuration requires an absolute XDG_CONFIG_HOME or HOME");
         return NULL;
     }
     return g_build_filename(home, ".config", "geezer", name, NULL);

@@ -15797,7 +15797,7 @@ int main(int argc, char **argv)
 {
     GError *error = NULL;
     g_test_init(&argc, &argv, NULL);
-    /* Set both roots before GTK/GIO starts any workers. Only the trapped
+    /* Isolate all roots before GTK/GIO starts any workers. Only the trapped
      * playback launches share a home, owned and removed by the parent. */
     if (g_test_subprocess()) {
         test_home = g_strdup(g_getenv("GEEZER_GUI_SESSION_FIXTURE"));
@@ -15810,6 +15810,8 @@ int main(int argc, char **argv)
     }
     g_setenv("HOME", test_home, TRUE);
     g_setenv("GIO_USE_NETWORK_MONITOR", "base", TRUE);
+    g_autofree gchar *config_home = g_build_filename(test_home, "config", NULL);
+    g_assert_true(g_setenv("XDG_CONFIG_HOME", config_home, TRUE));
     g_autofree gchar *state = g_build_filename(test_home, "state", NULL);
     g_setenv("XDG_STATE_HOME", state, TRUE);
     if (!g_test_subprocess()) {
