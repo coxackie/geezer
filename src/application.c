@@ -7286,7 +7286,7 @@ static gboolean enter_background(gpointer data)
     if ((self->layout_fields & LAYOUT_NOTICE) && !self->layout.background_notice_sent &&
         g_application_get_dbus_connection(G_APPLICATION(self))) {
         g_autoptr(GNotification) notice = g_notification_new("Geezer Is Running in the Background");
-        g_notification_set_body(notice, "You can change this behaviour in Preferences → Appearance → Quit on Close.");
+        g_notification_set_body(notice, "Preferences → Appearance → Quit on Close");
         g_notification_set_default_action(notice, "app.present");
         g_notification_add_button(notice, "Quit", "app.quit");
         self->layout.background_notice_sent = TRUE;
