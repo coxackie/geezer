@@ -4,7 +4,9 @@
 pick a Flow mix to suit your mood or queue up a few favourites. Close the
 window and keep listening with GNOME’s media controls.
 
-*Geezer is an independent project, not affiliated with Deezer or GNOME.*
+*Geezer is an independent project, not affiliated with Deezer or GNOME.
+It is a streaming-only client: audio is buffered in memory during playback and
+is not saved to disk. Music downloads and offline playback are not supported.*
 
 **[Install](#install)** · [User guide](docs/GUIDE.md)
 
