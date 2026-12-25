@@ -204,7 +204,7 @@ see the [guard removal criteria](ROADMAP.md#when-to-remove-the-system-cjson-guar
 On a native development system with a compatible GCC or Clang runtime:
 
 ```sh
-san_cflags='-O1 -g -std=c11 -Wall -Wextra -Wpedantic -fno-omit-frame-pointer -fsanitize=address,undefined'
+san_cflags='-O1 -g -std=c23 -Wall -Wextra -Wpedantic -fno-omit-frame-pointer -fsanitize=address,undefined'
 san_ldflags='-fsanitize=address,undefined'
 make BUILD=build-sanitize CFLAGS="$san_cflags" LDFLAGS="$san_ldflags" test-binaries
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \

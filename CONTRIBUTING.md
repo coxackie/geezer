@@ -17,8 +17,8 @@ with Mutter and `dbus-run-session` available.
 Use a separate build directory when changing compiler flags:
 
 ```sh
-make BUILD=build-debug CFLAGS='-O0 -g -std=c11 -Wall -Wextra -Wpedantic' -j"$(nproc)"
-make BUILD=build-debug CFLAGS='-O0 -g -std=c11 -Wall -Wextra -Wpedantic' check
+make BUILD=build-debug CFLAGS='-O0 -g -std=c23 -Wall -Wextra -Wpedantic' -j"$(nproc)"
+make BUILD=build-debug CFLAGS='-O0 -g -std=c23 -Wall -Wextra -Wpedantic' check
 ```
 
 Keep tests in C and use synthetic media, fake transports and explicit

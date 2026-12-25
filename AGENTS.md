@@ -18,7 +18,7 @@ notes are not current instructions. When adding public documentation, check
 
 ## Product decisions to preserve
 
-- One application process, C11, GTK4/libadwaita for the interface and GStreamer
+- One application process, C23, GTK4/libadwaita for the interface and GStreamer
   for playback. Project regression tests are C programs. Keep the current
   dependencies and minimum versions unless a change is explicitly justified.
 - Use `io.github.coxackie.Geezer` for the application, desktop entry, D-Bus

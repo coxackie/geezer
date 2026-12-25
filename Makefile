@@ -11,7 +11,7 @@ CPPFLAGS += -Isrc $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
 CPPFLAGS += -DGDK_VERSION_MIN_REQUIRED=GDK_VERSION_4_18 -DGDK_VERSION_MAX_ALLOWED=GDK_VERSION_4_18
 CPPFLAGS += -DADW_VERSION_MIN_REQUIRED=ADW_VERSION_1_7 -DADW_VERSION_MAX_ALLOWED=ADW_VERSION_1_7
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Werror=implicit-function-declaration -fno-common -ffunction-sections -fdata-sections
+CFLAGS += -std=c23 -Wall -Wextra -Wpedantic -Werror=implicit-function-declaration -fno-common -ffunction-sections -fdata-sections
 LDFLAGS += -Wl,--gc-sections
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -lm -pthread
 CORE = src/config.c src/session.c src/model.c src/catalogue.c src/navigation.c src/service.c src/crypto.c src/stream.c src/player.c src/listening.c src/controller.c src/mpris.c src/json.c
@@ -31,7 +31,7 @@ all: $(BUILD)/geezer
 deps:
 	$(PKG_CONFIG) --print-errors --exists 'gtk4 >= 4.18' 'libadwaita-1 >= 1.7' 'gstreamer-1.0 >= 1.24' 'libcjson >= 1.7.19' $(PACKAGES)
 
-$(OBJECTS) $(TESTS): | deps
+$(OBJECTS) $(TESTS): Makefile | deps
 $(TESTS): $(TEST_HEADERS)
 
 $(BUILD)/geezer: $(OBJECTS)

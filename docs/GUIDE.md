@@ -119,7 +119,7 @@ use the same desktop and media controls, so quit one before starting the other.
 
 ## Build and run
 
-Build requirements: a C11 compiler, Make, pkg-config, `glib-compile-resources`,
+Build requirements: a compiler supporting `-std=c23`, Make, pkg-config, `glib-compile-resources`,
 GTK **4.18+**, libadwaita **1.7+**, GStreamer **1.24+**, GLib/GIO, libcurl,
 OpenSSL libcrypto, libpng, libjpeg, libxml2 and system **cJSON 1.7.19+**
 (pkg-config module `libcjson`). GStreamer also needs suitable codec and
