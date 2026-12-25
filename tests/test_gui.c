@@ -6855,13 +6855,18 @@ static void check_queue_find_keyboard(GeezerApplication *app, GtkWindow *window)
     GtkMenuButton *menu = GTK_MENU_BUTTON(find_named(focused, "queue-track-menu"));
     g_assert_nonnull(menu);
 
+    /* Keep the press serial current until the Wayland popup has its grab.
+     * Sending both releases up front can leave an active button but no popup. */
     find_key_state(bus, session, GDK_KEY_Shift_L, TRUE);
-    find_send_key(bus, session, GDK_KEY_F10);
-    find_key_state(bus, session, GDK_KEY_Shift_L, FALSE);
+    find_key_state(bus, session, GDK_KEY_F10, TRUE);
     while (!gtk_menu_button_get_active(menu)) g_main_context_iteration(NULL, TRUE);
 
     GtkWidget *popup = GTK_WIDGET(gtk_menu_button_get_popover(menu));
     gtk_test_widget_wait_for_draw(popup);
+    g_assert_true(gtk_widget_get_mapped(popup));
+    g_assert_true(find_focus_within(window, popup));
+    find_key_state(bus, session, GDK_KEY_F10, FALSE);
+    find_key_state(bus, session, GDK_KEY_Shift_L, FALSE);
     GMenuModel *actions = gtk_popover_menu_get_menu_model(GTK_POPOVER_MENU(popup));
     g_autoptr(GVariant) target = find_menu_target(actions, "Remove from Queue", "app.queue-remove");
     g_assert_nonnull(target);
@@ -12647,6 +12652,9 @@ static void check_equaliser(GeezerApplication *application, GtkWindow *window)
         while (geezer_player_get_loading(player)) g_main_context_iteration(NULL, TRUE);
         g_assert_cmpint(geezer_player_get_equaliser_rate(player), ==, 8000);
         g_autofree char *negotiated = g_strconcat(help, "at 8 kHz.", NULL);
+        /* The engine publishes the rate before the main-context change
+         * notification updates the hint. A draw can precede that notification. */
+        while (!find_label_if(preamp, negotiated, gtk_widget_get_mapped)) g_main_context_iteration(NULL, TRUE);
         gtk_test_widget_wait_for_draw(preamp);
         assert_floating_hint(preamp, negotiated);
         geezer_player_stop(player);
