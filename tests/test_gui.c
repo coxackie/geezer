@@ -754,7 +754,7 @@ static void test_fixed_track_order(gconstpointer path)
         {.kind=GEEZER_ENTITY_TRACK, .path="/track/92", .play_path="/track/92", .title="Beta"},
         {.kind=GEEZER_ENTITY_TRACK, .path="/track/91", .play_path="/track/91", .title="Alpha"}
     };
-    GeezerListing playlist = {.kind=g_str_equal(path, "/loved") ? GEEZER_ENTITY_NONE : GEEZER_ENTITY_PLAYLIST,
+    GeezerListing playlist = {.kind=g_str_has_prefix(path, "/playlist/") ? GEEZER_ENTITY_PLAYLIST : GEEZER_ENTITY_NONE,
         .playable=TRUE, .play_path=(gchar *)path, .entries=tracks, .length=2, .has_more=TRUE};
     /* Bypass the dropdown: a stale sort must not reach the projection, even
      * when a continuation adds a duplicate that would sort ahead of the prefix. */
@@ -2147,6 +2147,22 @@ static guint sort_option(GtkDropDown *dropdown, const gchar *label)
     return GTK_INVALID_LIST_POSITION;
 }
 
+static void assert_result_sort(GtkWindow *window, const gchar *first, gboolean dates)
+{
+    GtkDropDown *sort = GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort"));
+    GListModel *model = gtk_drop_down_get_model(sort);
+    g_assert_cmpint(gtk_widget_get_visible(GTK_WIDGET(sort)), ==, first != NULL);
+    g_assert_cmpuint(g_list_model_get_n_items(model), ==, first ? (dates ? 3 : 2) : 0);
+    if (!first) {
+        g_assert_false(gtk_widget_get_visible(find_named(GTK_WIDGET(window), "catalogue-sort-scope")));
+        return;
+    }
+    g_assert_cmpuint(gtk_drop_down_get_selected(sort), ==, 0);
+    g_assert_cmpuint(sort_option(sort, first), ==, 0);
+    g_assert_cmpuint(sort_option(sort, "A-Z"), ==, 1);
+    if (dates) g_assert_cmpuint(sort_option(sort, "Release date"), ==, 2);
+}
+
 static void choose_sort(GtkDropDown *dropdown, const gchar *label)
 {
     guint index = sort_option(dropdown, label);
@@ -2839,7 +2855,7 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
          .artist_path="/artist/41", .album="Fixture Album", .album_path="/album/51"},
         {.kind=GEEZER_ENTITY_TRACK, .path="/track/93", .play_path="/track/93", .title="Delta", .subtitle="Alpha"},
         {.kind=GEEZER_ENTITY_TRACK, .path="/track/94", .play_path="/track/94", .title="Charlie", .subtitle="Alpha", .release_date="2025-01-01"},
-        {.kind=GEEZER_ENTITY_TRACK, .path="/track/91", .play_path="/track/91", .title="Aardvark", .subtitle="Gamma", .release_date="2018-01-01"}
+        {.kind=GEEZER_ENTITY_TRACK, .path="/track/91", .play_path="/track/91", .title="Aardvark", .subtitle="Gamma", .release_date="2026-01-01"}
     };
     const gchar *path = "/search/track?q=selection";
     GeezerListing listing = {.entries=tracks, .length=4,
@@ -2849,9 +2865,7 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     GtkDropDown *sort = GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort"));
     g_assert_nonnull(sort);
     g_assert_true(gtk_widget_is_visible(GTK_WIDGET(sort)));
-    const gchar *choices[] = {"Deezer order", "Title (A–Z)", "Title (Z–A)", "Artist (A–Z)",
-        "Release date: newest first", "Release date: oldest first"};
-    for (guint i = 0; i < G_N_ELEMENTS(choices); ++i) g_assert_cmpuint(sort_option(sort, choices[i]), ==, i);
+    assert_result_sort(window, "Relevance", TRUE);
     GtkLabel *scope = GTK_LABEL(find_named(GTK_WIDGET(window), "catalogue-sort-scope"));
     g_assert_cmpstr(gtk_label_get_text(scope), ==, "Loaded items");
     GtkListView *list = GTK_LIST_VIEW(find_named(GTK_WIDGET(window), "browser-list"));
@@ -2859,18 +2873,17 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     g_assert_true(GTK_IS_SINGLE_SELECTION(model));
     gtk_single_selection_set_selected(GTK_SINGLE_SELECTION(model), 0);
     guint64 queue_revision = geezer_application_test_queue_revision(application);
-    choose_sort(sort, "Title (A–Z)");
+    choose_sort(sort, "A-Z");
     model = assert_browser_models(window, "list");
     g_assert_cmpuint(gtk_single_selection_get_selected(GTK_SINGLE_SELECTION(model)), ==, 3);
     g_signal_emit_by_name(list, "activate", 0u);
     assert_listed_action(&actions, path, "/track/91", 2); /* Sorted Alpha retains source index two. */
-    choose_sort(sort, "Release date: newest first");
+    choose_sort(sort, "Release date");
     g_signal_emit_by_name(list, "activate", 0u);
     assert_listed_action(&actions, path, "/track/92", 1);
-    choose_sort(sort, "Release date: oldest first");
     g_signal_emit_by_name(list, "activate", 3u);
     assert_listed_action(&actions, path, "/track/93", 3); /* Missing date stays last. */
-    choose_sort(sort, "Title (A–Z)");
+    choose_sort(sort, "A-Z");
 
     /* Select a precise occurrence through the same target used by an item
      * menu/hold, rather than seeding the previously focused row. */
@@ -2945,9 +2958,9 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     g_assert_true(gtk_widget_is_visible(find_named(GTK_WIDGET(window), "catalogue-selection")));
     GtkLabel *count = GTK_LABEL(find_named(GTK_WIDGET(window), "selection-count"));
     g_assert_true(g_str_has_prefix(gtk_label_get_text(count), "2"));
-    choose_sort(sort, "Title (Z–A)");
+    choose_sort(sort, "Relevance");
     model = assert_browser_models(window, "list");
-    const guint reversed_selection[] = {2, 3};
+    const guint reversed_selection[] = {1, 2};
     assert_selected_rows(model, reversed_selection, G_N_ELEMENTS(reversed_selection));
     GtkWidget *append = find_named(GTK_WIDGET(window), "selection-append");
     g_assert_nonnull(append);
@@ -2974,9 +2987,9 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     guint64 successful_batch = geezer_application_test_selection_batch(application);
     g_assert_cmpuint(successful_batch, >, failed_batch);
     /* Presentation-only sorting must not invalidate the captured operation. */
-    choose_sort(sort, "Title (A–Z)");
+    choose_sort(sort, "A-Z");
     g_assert_cmpuint(geezer_application_test_selection_batch(application), ==, successful_batch);
-    choose_sort(sort, "Title (Z–A)");
+    choose_sort(sort, "Release date");
     g_assert_cmpuint(geezer_application_test_selection_batch(application), ==, successful_batch);
     geezer_application_test_selection_batch_finished(application, failed_batch, TRUE);
     g_assert_true(selection_mode(application));
@@ -2990,8 +3003,8 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     g_action_group_change_action_state(app, "select", g_variant_new_boolean(TRUE));
     g_action_group_activate_action(app, "select-none", NULL);
     model = assert_browser_models(window, "list");
-    gtk_selection_model_select_item(model, 2, FALSE);
-    gtk_selection_model_select_item(model, 3, FALSE);
+    gtk_selection_model_select_item(model, 0, FALSE);
+    gtk_selection_model_select_item(model, 1, FALSE);
     g_action_group_activate_action(app, "selection-append", NULL);
     guint64 paged_batch = geezer_application_test_selection_batch(application);
     g_assert_cmpuint(paged_batch, !=, 0);
@@ -3000,9 +3013,9 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     g_assert_cmpuint(geezer_application_test_selection_batch(application), ==, paged_batch);
     model = assert_browser_models(window, "list");
     g_assert_true(GTK_IS_MULTI_SELECTION(model));
-    const guint loaded_selection[] = {3, 4};
+    const guint loaded_selection[] = {2, 3};
     assert_selected_rows(model, loaded_selection, G_N_ELEMENTS(loaded_selection));
-    choose_sort(sort, "Title (A–Z)");
+    choose_sort(sort, "A-Z");
     model = assert_browser_models(window, "list");
     const guint ascending_selection[] = {1, 2};
     assert_selected_rows(model, ascending_selection, G_N_ELEMENTS(ascending_selection));
@@ -3101,7 +3114,7 @@ static void test_sorting_selection_widgets(GeezerApplication *application, GtkWi
     geezer_application_test_display_listing(application, &listing, path);
     model = assert_browser_models(window, "list");
     g_assert_true(GTK_IS_SINGLE_SELECTION(model));
-    g_assert_cmpuint(gtk_drop_down_get_selected(sort), ==, sort_option(sort, "Title (A–Z)"));
+    g_assert_cmpuint(gtk_drop_down_get_selected(sort), ==, sort_option(sort, "A-Z"));
     g_assert_cmpuint(gtk_single_selection_get_selected(GTK_SINGLE_SELECTION(model)), ==, 1);
     g_assert_false(selection_mode(application));
     saved = geezer_application_test_page_state(application);
@@ -3442,9 +3455,9 @@ static void test_album_disk_widgets(GeezerApplication *application, GtkWindow *w
     geezer_application_test_display_listing(application, &search, search.play_path);
     g_assert_null(gtk_list_view_get_header_factory(list));
     g_assert_false(gtk_list_view_get_show_separators(list));
-    GObject *title_option = g_list_model_get_item(gtk_drop_down_get_model(sort), sort_option(sort, "Title (A–Z)"));
+    GObject *title_option = g_list_model_get_item(gtk_drop_down_get_model(sort), sort_option(sort, "A-Z"));
     g_assert_nonnull(title_option);
-    choose_sort(sort, "Title (A–Z)");
+    choose_sort(sort, "A-Z");
     g_assert_true(gtk_drop_down_get_selected_item(sort) == title_option);
     g_object_unref(title_option);
     g_action_group_activate_action(G_ACTION_GROUP(application), "back", NULL);
@@ -5299,13 +5312,34 @@ static void check_local_find_scope(GeezerApplication *app, GtkWindow *window)
     g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(assert_browser_models(window, "list"))), ==, 2);
     open_local_find(window);
 
-    const gchar *pages[] = {"/flow", "/radio/7", "/artist/7/top", "/search/track?q=fixture"};
+    const struct { const gchar *path, *order; } pages[] = {
+        {"/flow", NULL}, {"/flow/Chill-2", NULL}, {"/radio/7", NULL}, {"/artist/7/radio", NULL},
+        {"/search/track?q=fixture", "Relevance"}, {"/artist/7/top", "Popularity"}
+    };
     for (guint i = 0; i < G_N_ELEMENTS(pages); ++i) {
-        geezer_application_test_navigate(app, pages[i]);
-        geezer_application_test_display_listing(app, &listing, pages[i]);
+        geezer_application_test_navigate(app, pages[i].path);
+        geezer_application_test_display_listing(app, &listing, pages[i].path);
+        assert_result_sort(window, pages[i].order, TRUE); /* Neither track has a date. */
         set_local_find(window, open_local_find(window), "enc", 1);
         assert_local_find_count(window, 1, 2);
     }
+    /* A new page for the same artist has its own default; Back restores the previous choice. */
+    GtkDropDown *sort = GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort"));
+    choose_sort(sort, "A-Z");
+    GeezerEntry artists[] = {
+        {.kind=GEEZER_ENTITY_ARTIST, .title="Zulu", .path="/artist/9"},
+        {.kind=GEEZER_ENTITY_ARTIST, .title="Alpha", .path="/artist/8"}
+    };
+    GeezerListing related = {.entries=artists, .length=G_N_ELEMENTS(artists)};
+    geezer_application_test_navigate(app, "/artist/7/related");
+    geezer_application_test_display_listing(app, &related, "/artist/7/related");
+    assert_result_sort(window, "Relevance", FALSE);
+    choose_sort(sort, "A-Z");
+    g_signal_emit_by_name(find_named(GTK_WIDGET(window), "browser-grid"), "activate", 0u);
+    assert_string_action(&actions, "browse", "/artist/8");
+    g_action_group_activate_action(G_ACTION_GROUP(app), "back", NULL);
+    geezer_application_test_display_listing(app, &listing, "/artist/7/top");
+    g_assert_cmpuint(gtk_drop_down_get_selected(sort), ==, sort_option(sort, "A-Z"));
     geezer_application_test_display_listing(app, NULL, NULL);
     geezer_application_test_set_action_sink(app, NULL, NULL);
     g_clear_pointer(&actions.target, g_variant_unref);
@@ -8467,6 +8501,8 @@ static int catalogue_find_transport(void *data, const char *url, const char *jso
             for (guint i = start; i < MIN(start + limit, total); ++i) {
                 guint id = !strcmp(type, "TRACK") && i + 1 == total ? 100 : 100 + i;
                 g_string_append(rows, i == start ? "{" : ",{");
+                if (!strcmp(type, "TRACK") && i + 1 == total)
+                    g_string_append(rows, "\"ORIGINAL_RELEASE_DATE\":\"2025-01-01\",");
                 g_string_append_printf(rows, fields, id);
                 g_string_append_printf(rows, ":\"Entry %03u%s\",\"DATE_FAVORITE\":\"2025-01-%02u 12:00:00\"}",
                     i, i + 1 == total ? " Needle" : "", i + 1 == total ? 2 : 1);
@@ -8503,6 +8539,7 @@ static void check_find_catalogue(GeezerApplication *app, GtkWindow *window)
         while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
         wait_find_rows(window, 50);
         gboolean tracks = g_str_has_prefix(paths[i], "/search/track");
+        if (i >= 2) assert_result_sort(window, "Relevance", tracks || g_str_has_prefix(paths[i], "/search/album"));
         GtkEditable *find = open_local_find(window);
         gtk_editable_set_text(find, "Needle");
         assert_local_find_count(window, 0, 50);
@@ -8547,7 +8584,7 @@ static void check_find_catalogue(GeezerApplication *app, GtkWindow *window)
             find = open_local_find(window);
             set_local_find(window, find, "Needle", 1);
             gtk_single_selection_set_selected(model, 0);
-            choose_sort(GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort")), "Title (Z–A)");
+            choose_sort(GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort")), "Release date");
             g_signal_emit_by_name(find, "stop-search");
             wait_find_rows(window, 101);
             g_assert_cmpuint(gtk_single_selection_get_selected(model), ==, 0);
@@ -8575,7 +8612,7 @@ static void check_find_long_sort(GeezerApplication *app, GtkWindow *window)
     while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
     assert_unbuilt_menu(detail_button(window));
     GtkDropDown *sort = GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort"));
-    choose_sort(sort, "Title (A–Z)");
+    choose_sort(sort, "A-Z");
     GtkEditable *find = open_local_find(window);
     gtk_editable_set_text(find, "Needle");
     GtkSingleSelection *model = GTK_SINGLE_SELECTION(assert_browser_models(window, "list"));
@@ -8609,7 +8646,7 @@ static void check_find_long_sort(GeezerApplication *app, GtkWindow *window)
     gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) - gtk_adjustment_get_page_size(adj) / 4);
     wait_find_rows(window, 101);
     g_assert_true(gtk_single_selection_get_selected_item(model) == pick);
-    choose_sort(sort, "Title (Z–A)");
+    choose_sort(sort, "Release date");
     g_assert_cmpuint(gtk_single_selection_get_selected(model), ==, 0);
     g_assert_true(gtk_single_selection_get_selected_item(model) == pick);
     g_assert_cmpint(g_atomic_int_get(&fixture->pages), ==, 40);
@@ -8626,6 +8663,7 @@ static void check_find_directories(GeezerApplication *app, GtkWindow *window)
         geezer_application_test_navigate(app, paths[i]);
         while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
         wait_find_rows(window, 50);
+        assert_result_sort(window, NULL, FALSE);
         GtkEditable *find = open_local_find(window);
         set_local_find(window, find, "Needle", 1);
         assert_local_find_count(window, 1, 117);
@@ -9748,6 +9786,7 @@ static int source_transport(void *data, const char *url, const char *json, const
             gboolean duplicate = i == total - 1 || (!edited && i == total - 2);
             g_string_append_printf(rows, "%s{\"SNG_ID\":%u,\"SNG_TITLE\":\"Track %u\",\"ART_NAME\":\"Fixture\"",
                 i != first ? "," : "", duplicate ? 123456 : 100 + i, i);
+            if (top && i + 1 == total) g_string_append(rows, ",\"ORIGINAL_RELEASE_DATE\":\"2025-01-01\"");
             if (!playlist && !top && mode == SOURCE_LONG) {
                 g_string_append_printf(rows, ",\"DISK_NUMBER\":%u,\"TRACK_NUMBER\":%u", i / 50 + 1, i % 50 + 1);
                 if (i + 1 == total) g_string_append(rows, ",\"ARTISTS\":[{\"ART_ID\":88,\"ART_NAME\":\"Élodie\","
@@ -9997,7 +10036,8 @@ static void check_find_snapshot(GeezerApplication *app, GtkWindow *window, gbool
     g_assert_cmpint(gtk_widget_get_visible(GTK_WIDGET(sort)), ==, top);
     g_assert_false(gtk_widget_get_visible(find_named(GTK_WIDGET(window), "catalogue-sort-scope")));
     if (top) {
-        choose_sort(sort, "Title (Z–A)");
+        assert_result_sort(window, "Popularity", TRUE);
+        choose_sort(sort, "Release date");
         g_autoptr(GObject) first = g_list_model_get_item(G_LIST_MODEL(selection), 0);
         assert_row_snapshot(first, path, last, total - 1, 1);
         find = open_local_find(window);
@@ -10006,11 +10046,11 @@ static void check_find_snapshot(GeezerApplication *app, GtkWindow *window, gbool
         g_signal_emit_by_name(find, "stop-search");
         wait_find_rows(window, 50);
         g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 0);
-        choose_sort(sort, "Deezer order");
+        choose_sort(sort, "Popularity");
         g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(selection)), ==, 51);
         g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 50);
         g_assert_true(gtk_single_selection_get_selected_item(selection) == first);
-        choose_sort(sort, "Title (Z–A)");
+        choose_sort(sort, "Release date");
         wait_find_rows(window, 50);
         g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, 0);
     }
@@ -15898,6 +15938,8 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/catalogue-row-ownership", test_catalogue_row_ownership);
     g_test_add_data_func("/gui/playlist-fixed-order", "/playlist/500", test_fixed_track_order);
     g_test_add_data_func("/gui/favourites-fixed-order", "/loved", test_fixed_track_order);
+    g_test_add_data_func("/gui/flow-fixed-order", "/flow/Chill-2", test_fixed_track_order);
+    g_test_add_data_func("/gui/radio-fixed-order", "/artist/7/radio", test_fixed_track_order);
     g_test_add_func("/gui/overview-row-release", test_overview_row_release);
     g_test_add_func("/gui/album-row-credit-ownership", test_album_row_credit_ownership);
     g_test_add_func("/gui/catalogue-notification-consistency", test_catalogue_notification_consistency);

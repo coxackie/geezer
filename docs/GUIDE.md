@@ -54,12 +54,18 @@
   artwork; single-instance activation; playback can continue with the window
   closed.
 - **Adaptive browsing:** resizable navigation and Queue panes, compact-window
-  layouts, Back/Forward history, selection and sorting where useful. **Tracks**,
-  opened albums and opened playlists keep Deezer’s track order. Saved Albums and
-  Artists default to **Recently added**, newest first by the time you saved each item.
+  layouts, Back/Forward history, selection and sorting where useful. Saved
+  **Tracks**, opened albums and playlists, Flow, Genres and Radios keep Deezer’s
+  order. Saved Albums and Artists default to **Recently added**, newest first by
+  the time you saved each item.
   Albums can also be sorted by title, artist or release date (newest first);
   Artists also offers **A–Z**. **Loaded items** means the order covers only
   the items available to sort, not necessarily your whole library.
+- **Sorting results:** the individual search categories and **Related Artists**
+  default to **Relevance**. **All Top Tracks** defaults to **Popularity**. Both
+  preserve the order Deezer returns. Choose **A-Z** to sort by title or artist
+  name. Track and album searches and **All Top Tracks** also offer **Release
+  date**, newest first, with unknown dates last.
 - **Artwork reuse:** bounded decoded-image and persistent compressed-image
   caches, with background fetching and decoding.
 - **Optional listening history:** Geezer can report Deezer playback in the

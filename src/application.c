@@ -2027,7 +2027,7 @@ static void navigate_to(GeezerApplication *self, const gchar *path, guint64 reve
         GeezerPageState state = {.path=destination,
             .search_text=search ? query : self->search ? (gchar *)gtk_editable_get_text(GTK_EDITABLE(self->search)) : "",
             .search_filter=filter,
-            .catalogue_sort=related ? self->catalogue_sort : GEEZER_CATALOGUE_SORT_PROVIDER,
+            .catalogue_sort=GEEZER_CATALOGUE_SORT_PROVIDER,
             .top_tracks_expanded=related && self->top_tracks_expanded};
         geezer_navigation_update_current(self->navigation, &state);
     }
@@ -4284,10 +4284,23 @@ static void album_header_bind(GtkSignalListItemFactory *factory, GtkListHeader *
     gtk_widget_set_visible(label, text[0] != '\0');
 }
 
-static gboolean fixed_catalogue_order(GeezerApplication *self, const GeezerListing *listing)
+typedef enum {
+    SORT_FIXED, SORT_LIBRARY, SORT_RELEVANCE, SORT_RELEVANCE_WITH_DATE, SORT_TOP_TRACKS
+} CatalogueSortMenu;
+
+static CatalogueSortMenu catalogue_sort_menu(const gchar *path, const GeezerListing *listing)
 {
-    return listing->kind == GEEZER_ENTITY_PLAYLIST || listing->kind == GEEZER_ENTITY_ALBUM ||
-           !g_strcmp0(self->browser_path, "/recents") || !g_strcmp0(self->browser_path, "/loved");
+    if (!path || listing->kind == GEEZER_ENTITY_PLAYLIST || listing->kind == GEEZER_ENTITY_ALBUM ||
+        listing->search_all) return SORT_FIXED;
+    if (!strcmp(path, "/albums") || !strcmp(path, "/artists") || !strcmp(path, "/playlists")) return SORT_LIBRARY;
+    if (g_str_has_prefix(path, "/artist/")) {
+        if (g_str_has_suffix(path, "/top")) return SORT_TOP_TRACKS;
+        if (g_str_has_suffix(path, "/related")) return SORT_RELEVANCE;
+    }
+    GeezerSearchFilter filter;
+    if (geezer_search_parse_route(path, NULL, &filter) && filter != GEEZER_SEARCH_ALL)
+        return filter == GEEZER_SEARCH_TRACK || filter == GEEZER_SEARCH_ALBUM ? SORT_RELEVANCE_WITH_DATE : SORT_RELEVANCE;
+    return SORT_FIXED;
 }
 
 static const gchar *find_query(GeezerApplication *self)
@@ -4384,7 +4397,8 @@ static void rebuild_catalogue_rows(GeezerApplication *self, const GeezerListing 
         g_list_store_remove_all(self->rows);
         return;
     }
-    if (fixed_catalogue_order(self, listing)) self->catalogue_sort = GEEZER_CATALOGUE_SORT_PROVIDER;
+    if (self->catalogue_sort != GEEZER_CATALOGUE_SORT_PROVIDER && catalogue_sort_menu(self->browser_path, listing) == SORT_FIXED)
+        self->catalogue_sort = GEEZER_CATALOGUE_SORT_PROVIDER;
     /* Find sorts the retained metadata without advancing the browse prefix or
      * requesting dates. Keep selected results in order even when hidden. */
     gsize shown = self->browse_prefix ? self->browse_prefix : geezer_listing_loaded_count(listing);
@@ -4510,13 +4524,12 @@ static void add_sort_choice(GeezerApplication *self, const gchar **options, Geez
 static guint catalogue_sort_options(GeezerApplication *self, const GeezerListing *listing,
                                      const gchar **options)
 {
-    const GeezerEntry *entries = listing->entries;
-    gsize length = listing->length;
     self->sort_choices_length = 0;
-    if (fixed_catalogue_order(self, listing)) return GTK_INVALID_LIST_POSITION;
-    gboolean albums = !g_strcmp0(self->browser_path, "/albums");
-    gboolean playlists = !g_strcmp0(self->browser_path, "/playlists");
-    if (albums || playlists || !g_strcmp0(self->browser_path, "/artists")) {
+    CatalogueSortMenu menu = catalogue_sort_menu(self->browser_path, listing);
+    if (menu == SORT_FIXED) return GTK_INVALID_LIST_POSITION;
+    if (menu == SORT_LIBRARY) {
+        gboolean albums = !strcmp(self->browser_path, "/albums");
+        gboolean playlists = !strcmp(self->browser_path, "/playlists");
         add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_ADDED, "Recently added");
         if (playlists && self->playlist_filter == GEEZER_PLAYLIST_PERSONAL)
             add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_PLAYLIST_UPDATED, "Recently updated");
@@ -4526,21 +4539,10 @@ static guint catalogue_sort_options(GeezerApplication *self, const GeezerListing
             add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_DATE_DESC, "Release date");
         }
     } else {
-        gboolean dates = FALSE, artists = FALSE;
-        for (gsize i = 0; !(dates && artists) && i < length; ++i) {
-            if (geezer_release_date_key(entries[i].release_date)) dates = TRUE;
-            if ((entries[i].kind == GEEZER_ENTITY_TRACK || entries[i].kind == GEEZER_ENTITY_ALBUM) &&
-                entries[i].subtitle && *entries[i].subtitle) artists = TRUE;
-        }
-        gboolean names = length && entries[0].kind == GEEZER_ENTITY_ARTIST;
-        add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_PROVIDER, "Deezer order");
-        add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_TITLE_ASC, names ? "Name (A–Z)" : "Title (A–Z)");
-        add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_TITLE_DESC, names ? "Name (Z–A)" : "Title (Z–A)");
-        if (artists) add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_ARTIST_ASC, "Artist (A–Z)");
-        if (dates) {
-            add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_DATE_DESC, "Release date: newest first");
-            add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_DATE_ASC, "Release date: oldest first");
-        }
+        add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_PROVIDER, menu == SORT_TOP_TRACKS ? "Popularity" : "Relevance");
+        add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_TITLE_ASC, "A-Z");
+        if (menu == SORT_TOP_TRACKS || menu == SORT_RELEVANCE_WITH_DATE)
+            add_sort_choice(self, options, GEEZER_CATALOGUE_SORT_DATE_DESC, "Release date");
     }
     for (guint i = 0; i < self->sort_choices_length; ++i)
         if (self->sort_choices[i] == self->catalogue_sort) return i;
