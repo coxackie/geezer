@@ -34,6 +34,7 @@ typedef struct {
     gboolean missing_script;
     gboolean malformed_script;
     gboolean repeat_page;
+    const gchar *song_pages[2];
     gboolean header_error, partial_header, top_error, releases_error, empty_top, empty_releases;
     guint header_requests;
     guint anonymous_requests;
@@ -333,7 +334,19 @@ static int fixture_transport(void *userdata, const char *url, const char *json,
             reply = g_strdup("{\"results\":{\"total\":1,\"data\":[{\"ALB_ID\":88,\"ALB_TITLE\":\"Fixture album\",\"ART_NAME\":\"Fixture artist\",\"PHYSICAL_RELEASE_DATE\":\"2026-01-02\",\"NB_SONG\":12}]}}");
         else if (!strcmp(fixture->last_query, "invalid-links"))
             reply = g_strdup("{\"results\":{\"total\":1,\"data\":[{\"SNG_ID\":1000,\"SNG_TITLE\":\"No links\",\"ART_ID\":0,\"ALB_ID\":1.5}]}}");
-        else reply = track_page(fixture->last_offset, json_number(body, "nb"), 3, FALSE);
+        else if (g_str_has_prefix(fixture->last_query, "block-")) {
+            gsize offset = fixture->last_offset;
+            g_assert_true(offset == 0 || offset == 100);
+            g_autofree gchar *block = track_page(0, json_number(body, "nb"), 200, FALSE);
+            if (!strcmp(fixture->last_query, "block-replay")) reply = g_strdup(block);
+            else {
+                cJSON *doc = geezer_json_parse(block);
+                cJSON_AddNumberToObject(cJSON_GetObjectItemCaseSensitive(doc, "results"), "start",
+                    !strcmp(fixture->last_query, "block-stale") ? 0 : offset);
+                reply = geezer_json_print(doc);
+                cJSON_Delete(doc);
+            }
+        } else reply = track_page(fixture->last_offset, json_number(body, "nb"), 3, FALSE);
         cJSON_Delete(body);
     } else if (strstr(url, "method=playlist.getSongs")) {
         cJSON *body = geezer_json_parse(json);
@@ -341,7 +354,8 @@ static int fixture_transport(void *userdata, const char *url, const char *json,
         fixture->last_offset = json_number(body, "start");
         ++fixture->playlist_requests;
         gsize start = fixture->repeat_page ? 0 : fixture->last_offset;
-        reply = track_page(start, json_number(body, "nb"), 103, fixture->repeat_page);
+        const gchar *page = fixture->song_pages[start != 0];
+        reply = page ? g_strdup(page) : track_page(start, json_number(body, "nb"), 103, fixture->repeat_page);
         cJSON_Delete(body);
     } else if (playlist_profile_request(url, json, cookie, "42", 10000)) {
         reply = g_strdup(PLAYLIST_PROFILE("{\"data\":["
@@ -3404,6 +3418,95 @@ static void test_flow_invalid_paths(void)
     geezer_service_free(service);
 }
 
+static void test_song_page_evidence(void)
+{
+    const gchar *paths[] = {"/loved", "/playlist/1"};
+    for (guint i = 0; i < G_N_ELEMENTS(paths); ++i) {
+        Fixture f = {.song_pages = {
+            "{\"results\":{\"data\":[{\"SNG_ID\":1},{\"SNG_ID\":2}],\"has_more\":true}}",
+            "{\"results\":{\"start\":2,\"data\":[{\"SNG_ID\":2}],\"has_more\":false}}"}};
+        GeezerService *service = new_fixture(&f, NULL);
+        GeezerListing page = {0};
+        g_assert_true(geezer_service_browse(service, paths[i], 0, 50, &page, NULL));
+        g_assert_true(page.has_more);
+        g_assert_cmpuint(page.length, ==, 2);
+        g_assert_true(page.offset_pages);
+        geezer_listing_clear(&page);
+        g_assert_true(geezer_service_browse(service, paths[i], 2, 1, &page, NULL));
+        g_assert_cmpuint(f.last_offset, ==, 2);
+        g_assert_cmpuint(page.length, ==, 1);
+        g_assert_cmpstr(page.entries[0].path, ==, "/track/2");
+        g_assert_false(page.has_more);
+        geezer_listing_clear(&page);
+        g_autoptr(GPtrArray) tracks = geezer_service_collect(service, paths[i], NULL);
+        g_assert_nonnull(tracks);
+        g_assert_cmpuint(tracks->len, ==, 3);
+        g_assert_cmpstr(((GeezerTrack *)tracks->pdata[2])->id, ==, "2");
+        g_assert_cmpuint(f.playlist_requests, ==, 4);
+        geezer_service_free(service);
+    }
+}
+
+static void test_song_page_markers(void)
+{
+    const struct { const gchar *fields; guint limit; gboolean ok, more; } cases[] = {
+        {"\"next\":3", 50, TRUE, TRUE}, {"\"next\":null", 1, TRUE, FALSE},
+        {"\"count\":1", 1, TRUE, TRUE}, {"\"count\":1", 50, TRUE, FALSE},
+        {"\"start\":0", 50, FALSE, FALSE}, {"\"next\":2", 50, FALSE, FALSE},
+        {"\"has_more\":1", 50, FALSE, FALSE}, {"\"total\":3,\"has_more\":true", 50, FALSE, FALSE},
+        {"\"has_more\":false,\"has_more\":true", 50, FALSE, FALSE},
+        {"\"total\":4,\"TOTAL\":3", 50, FALSE, FALSE}, {"\"count\":2", 50, FALSE, FALSE}
+    };
+    Fixture f = {0};
+    GeezerService *service = new_fixture(&f, NULL);
+    for (guint i = 0; i < G_N_ELEMENTS(cases); ++i) {
+        g_autofree gchar *reply = g_strdup_printf("{\"results\":{\"data\":[{\"SNG_ID\":3}],%s}}", cases[i].fields);
+        f.song_pages[1] = reply;
+        GeezerListing page = {0};
+        g_assert_cmpint(geezer_service_browse(service, "/loved", 2, cases[i].limit, &page, NULL), ==, cases[i].ok);
+        g_assert_cmpuint(page.length, ==, cases[i].ok ? 1 : 0);
+        g_assert_cmpint(page.has_more, ==, cases[i].more);
+        geezer_listing_clear(&page);
+    }
+    geezer_service_free(service);
+}
+
+static void test_song_page_overdelivery(void)
+{
+    Fixture f = {0};
+    GeezerService *service = new_fixture(&f, NULL);
+    GeezerListing page = {0};
+    f.song_pages[0] = "{\"results\":{\"data\":[{\"SNG_ID\":1},{\"SNG_ID\":2}],\"next\":null}}";
+    g_assert_true(geezer_service_browse(service, "/loved", 0, 1, &page, NULL));
+    g_assert_cmpuint(page.length, ==, 1);
+    g_assert_cmpuint(page.buffered, ==, 2);
+    g_assert_false(page.offset_pages);
+    g_assert_true(page.has_more);
+    g_assert_cmpstr(page.entries[1].path, ==, "/track/2");
+    geezer_listing_clear(&page);
+    f.song_pages[1] = f.song_pages[0];
+    g_assert_false(geezer_service_browse(service, "/loved", 1, 1, &page, NULL));
+    f.song_pages[0] = "{\"results\":{\"data\":[{\"SNG_ID\":1},{\"SNG_ID\":2}]}}";
+    g_assert_false(geezer_service_browse(service, "/loved", 0, 1, &page, NULL));
+    g_assert_null(page.entries);
+    geezer_service_free(service);
+}
+
+static void test_search_collect_blocks(void)
+{
+    Fixture f = {0};
+    GeezerService *service = new_fixture(&f, NULL);
+    g_autoptr(GPtrArray) tracks = geezer_service_collect(service, "/search/track?q=block-positioned", NULL);
+    g_assert_nonnull(tracks);
+    g_assert_cmpuint(tracks->len, ==, 200);
+    g_assert_cmpstr(((GeezerTrack *)tracks->pdata[100])->id, ==, "1000");
+    g_assert_null(geezer_service_collect(service, "/search/track?q=block-replay", NULL));
+    g_assert_cmpuint(f.last_offset, ==, 100);
+    g_assert_null(geezer_service_collect(service, "/search/track?q=block-stale", NULL));
+    g_free(f.last_query);
+    geezer_service_free(service);
+}
+
 static void test_pagination_and_collect(void)
 {
     Fixture fixture = {0};
@@ -5499,6 +5602,38 @@ static void test_playlist_menu_bound(void)
     g_assert_false(listing.entries[0].playlist_owned);
     g_assert_false(listing.has_more);
     geezer_listing_clear(&listing);
+    f.profile = PLAYLIST_PROFILE("{\"start\":10,\"data\":[" EDIT_HEADER "]}");
+    g_assert_false(geezer_service_browse(service, "/playlists", 0, 10000, &listing, NULL));
+    g_assert_null(listing.entries);
+    geezer_service_free(service);
+}
+
+static void test_playlist_browse_bad_tail(void)
+{
+    EditFixture f = {0};
+    GeezerService *service = edit_service(&f, NULL);
+    GeezerListing listing = {0};
+    g_autoptr(GString) rows = g_string_new(NULL);
+    for (guint i = 0; i < 50; ++i)
+        g_string_append_printf(rows, "{\"PLAYLIST_ID\":%u},", 2000 + i);
+    g_autofree gchar *doc = g_strdup_printf(PLAYLIST_PROFILE("{\"total\":52,\"data\":[%s{}," EDIT_HEADER "]}"), rows->str);
+    f.profile = doc;
+    gboolean known = TRUE;
+    g_assert_false(geezer_service_playlists_with_membership(service, "42", &listing, &known, NULL));
+    g_assert_false(known);
+    g_assert_null(listing.entries);
+    f.browsing = TRUE;
+    g_assert_true(geezer_service_browse(service, "/playlists", 0, 10000, &listing, NULL));
+    g_assert_cmpuint(listing.length, ==, 50);
+    g_assert_cmpuint(listing.buffered, ==, 50);
+    g_assert_cmpstr(listing.entries[49].path, ==, "/playlist/2049");
+    g_assert_true(listing.saved_partial);
+    g_assert_nonnull(listing.notice);
+    g_assert_false(listing.has_more || listing.entries[0].playlist_owned || listing.entries[0].playlist_followable);
+    geezer_listing_clear(&listing);
+    f.profile = PLAYLIST_PROFILE("{\"total\":2,\"data\":[{}," EDIT_HEADER "]}");
+    g_assert_false(geezer_service_browse(service, "/playlists", 0, 10000, &listing, NULL));
+    g_assert_null(listing.entries);
     geezer_service_free(service);
 }
 
@@ -7580,6 +7715,10 @@ int main(int argc, char **argv)
     g_test_add_func("/service/mixed-search-cancellation", test_mixed_search_cancellation);
     g_test_add_func("/service/mixed-search-validation", test_mixed_search_validation);
     g_test_add_func("/service/pagination-and-collect", test_pagination_and_collect);
+    g_test_add_func("/service/song-pages/evidence", test_song_page_evidence);
+    g_test_add_func("/service/song-pages/markers", test_song_page_markers);
+    g_test_add_func("/service/song-pages/search-blocks", test_search_collect_blocks);
+    g_test_add_func("/service/song-pages/overdelivery", test_song_page_overdelivery);
     g_test_add_data_func("/service/playlist-collect/repeat", GINT_TO_POINTER(TRUE), test_playlist_bad_continuation);
     g_test_add_data_func("/service/playlist-collect/empty", NULL, test_playlist_bad_continuation);
     g_test_add_func("/service/playlist-collect/metadata", test_playlist_page_metadata);
@@ -7650,6 +7789,7 @@ int main(int argc, char **argv)
     g_test_add_func("/service/playlist/menu", test_playlist_menu);
     g_test_add_func("/service/playlist/menu-completeness", test_playlist_menu_completeness);
     g_test_add_func("/service/playlist/menu-bound", test_playlist_menu_bound);
+    g_test_add_func("/service/playlist/browse-bad-tail", test_playlist_browse_bad_tail);
     g_test_add_func("/service/playlist/ownership", test_playlist_ownership);
     g_test_add_func("/service/playlist/complete-song", test_playlist_complete_song);
     g_test_add_func("/service/playlist/header-counts", test_playlist_header_counts);

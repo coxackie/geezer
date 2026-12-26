@@ -117,7 +117,7 @@ static void entries_clear(GeezerEntry *entries, gsize length)
 void geezer_listing_clear(GeezerListing *listing)
 {
     if (!listing) return;
-    entries_clear(listing->entries, listing->saved_total ? listing->saved_total : listing->length);
+    entries_clear(listing->entries, MAX(listing->buffered, geezer_listing_retained(listing)));
     entries_clear(listing->releases, listing->releases_length);
     g_free(listing->release_cursor);
     g_free(listing->title); g_free(listing->subtitle);

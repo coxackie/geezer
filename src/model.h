@@ -130,6 +130,15 @@ typedef struct {
     gboolean has_more;
     gboolean edited, more_failed; /* Shifted offsets need Refresh; a failed continuation needs Retry. */
     gboolean offset_pages; /* The provider accepts offsets, not a local slice or a fresh mix. */
+    /* Whole last provider page, not a suffix of the accumulated rows. Only a
+     * checked start can disambiguate an intentional repeated block. */
+    gsize page_length;
+    gboolean page_positioned;
+    gint64 song_total; /* Positive known playlist.getSongs total across pages. */
+    gboolean song_extent_known; /* Explicit end/continuation, not the size heuristic. */
+    /* Local response, including unpublished entries. Not a picker, a remote
+     * offset or part of the current Find/selection projection. */
+    gsize buffered;
     /* Saved Albums/Artists publish [0, length) of saved_total owned entries.
      * A local snapshot is pre-sorted. Remote Find pages stay in provider order;
      * saved_more records whether another offset follows the buffered tail. */

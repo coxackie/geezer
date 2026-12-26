@@ -1166,14 +1166,38 @@ static void append_browse_page(GeezerListing *listing, GeezerListing *page, cons
 {
     gboolean saved = library_kind(path) > 0;
     gsize retained = geezer_listing_retained(listing);
-    /* Do not chase a search endpoint that ignores start. Individual duplicate
-     * hits still have distinct provider positions. */
-    if (g_str_has_prefix(path, "/search/") && page->has_more && page->length && page->length <= retained) {
+    /* Retain a known song total across replies that omit it. An explicit
+     * continuation, unlike a speculative read after a full page, owes rows. */
+    if (listing->song_extent_known) {
+        gint64 total = listing->song_total, after = retained + page->page_length;
+        if (!page->length || (total > 0 && (after > total ||
+            (page->song_total > 0 && page->song_total != total) ||
+            (page->song_extent_known && page->has_more != (after < total))))) {
+            listing->has_more = FALSE;
+            listing->saved_partial = TRUE;
+            append_notice(listing, "Deezer returned inconsistent track pages. Refresh to reload the list.");
+            return;
+        }
+        if (total > 0) {
+            page->song_total = total;
+            page->song_extent_known = TRUE;
+            page->has_more = after < total;
+        }
+    }
+    /* Compare whole consecutive responses, never an arbitrary suffix. A
+     * matching start distinguishes even an identical block of occurrences. */
+    gboolean search = g_str_has_prefix(path, "/search/");
+    gboolean songs = !strcmp(path, "/loved") || g_str_has_prefix(path, "/playlist/");
+    if (!page->page_positioned && page->length && page->length == listing->page_length &&
+        page->length == page->page_length && page->length <= retained &&
+        ((search && page->has_more) || (songs && page->length == browse_page_size(path)))) {
         gsize i = 0;
         while (i < page->length && !g_strcmp0(page->entries[i].path, listing->entries[retained - page->length + i].path)) ++i;
         if (i == page->length) {
             listing->has_more = FALSE;
-            append_notice(listing, "Deezer repeated a search page. Only earlier results are available.");
+            listing->saved_partial = TRUE;
+            append_notice(listing, search ? "Deezer repeated a search page. Only earlier results are available." :
+                "Deezer repeated a track page. Refresh to reload the list.");
             return;
         }
     }
@@ -1195,6 +1219,10 @@ static void append_browse_page(GeezerListing *listing, GeezerListing *page, cons
             }
         }
     }
+    listing->page_length = page->page_length;
+    listing->page_positioned = page->page_positioned;
+    listing->song_total = page->song_total;
+    listing->song_extent_known = page->song_extent_known;
     listing->has_more = page->has_more;
     if (saved && find) {
         listing->saved_more = page->has_more;
@@ -1225,13 +1253,7 @@ static gboolean restore_remaining_pages(GeezerService *service, Job *job,
         }
         gboolean ok = geezer_service_browse_ordered(service, job->path, job->listing.length,
                                                     limit, job->release_order, FALSE, &page, error);
-        if (ok && !page.length && !page.has_more) {
-            job->listing.has_more = FALSE;
-            job->listing.saved_partial = page.saved_partial;
-            geezer_listing_clear(&page);
-            break;
-        }
-        if (!ok || !page.length || page.length > GEEZER_BROWSE_LIMIT - job->listing.length) {
+        if (!ok || (!page.length && page.has_more) || page.length > GEEZER_BROWSE_LIMIT - job->listing.length) {
             geezer_listing_clear(&page);
             if (g_cancellable_is_cancelled(cancellable) ||
                 (error && g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_CANCELLED))) return FALSE;
@@ -1340,9 +1362,23 @@ static void run_job(GTask *task, gpointer source, gpointer data, GCancellable *c
             !strcmp(job->path, "/radio") ||
             !strcmp(job->path, "/genre") || g_str_has_prefix(job->path, "/genre/") ||
             (g_str_has_prefix(job->path, "/artist/") && g_str_has_suffix(job->path, "/top"));
-        gsize limit = snapshot ? GEEZER_BROWSE_LIMIT : playlists ? job->restore_entries : browse_page_size(job->path);
+        gsize limit = snapshot || playlists ? GEEZER_BROWSE_LIMIT : browse_page_size(job->path);
         ok = geezer_service_browse_ordered(service, job->path, job->offset,
             MIN(limit, GEEZER_BROWSE_LIMIT - job->offset), job->release_order, job->find_entries, &job->listing, &error);
+        if (ok && playlists) {
+            /* The wide read always starts at zero. Keep its one bounded
+             * allocation with this visit, never in the account picker. */
+            job->listing.buffered = job->listing.length;
+            job->listing.length = MIN(job->listing.length, job->restore_entries);
+            job->listing.has_more = job->listing.length < job->listing.buffered;
+        } else if (ok && job->listing.buffered) {
+            /* A complete first song overdelivery is already a snapshot.
+             * GTK owns its ordinary depth, as for an opened album. */
+            job->listing.length = job->listing.buffered;
+            job->listing.buffered = 0;
+            job->listing.has_more = job->listing.saved_partial;
+            snapshot = TRUE;
+        }
         job->listing.local_snapshot = snapshot;
         if (ok && job->listing.kind == GEEZER_ENTITY_ARTIST && job->listing.notice)
             job->artist_notice_length = strlen(job->listing.notice);
@@ -1351,7 +1387,7 @@ static void run_job(GTask *task, gpointer source, gpointer data, GCancellable *c
             ok = FALSE;
             g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot verify the saved library account");
         }
-        if (ok && job->restore) ok = restore_remaining_pages(service, job, cancellable, &error);
+        if (ok && job->restore && !playlists) ok = restore_remaining_pages(service, job, cancellable, &error);
         if (g_strcmp0(job->account_id, geezer_service_account_id(service))) {
             job->listing.playlist_owned = job->listing.playlist_foreign = FALSE;
             for (gsize i = 0; i < job->listing.length; ++i) job->listing.entries[i].playlist_followable = FALSE;
@@ -1849,6 +1885,15 @@ static void cancel_playlist_fallback(GeezerController *self)
     }
 }
 
+/* A song edit can change counts and dates in a browse-only window. Leave
+ * the published prefix alone, but require a new read before showing more. */
+static void invalidate_playlist_buffer(GeezerController *self)
+{
+    if (self->listing.buffered) self->listing.edited = TRUE;
+    if (self->reading_page && !strcmp(self->reading_page->path, "/playlists"))
+        self->reading_page->playlist_edited = TRUE;
+}
+
 static void finish_playlists(GeezerController *self, Job *job, gboolean ok, gboolean browse_only)
 {
     g_clear_pointer(&self->playlist_members, g_hash_table_unref);
@@ -1902,13 +1947,13 @@ static void finish_playlists(GeezerController *self, Job *job, gboolean ok, gboo
     }
 }
 
-static void publish_saved_rows(GeezerController *self, gsize count)
+static void publish_buffered_rows(GeezerController *self, gsize count)
 {
     GeezerListing *listing = &self->listing;
     for (gsize i = listing->length; i < listing->length + count; ++i)
         remember_title(self, listing->entries[i].path, listing->entries[i].title);
     listing->length += count;
-    listing->has_more = listing->length < listing->saved_total || listing->saved_more;
+    listing->has_more = listing->length < MAX(listing->buffered, listing->saved_total) || listing->saved_more;
     if (listing->offset_pages && listing->length == listing->saved_total) {
         listing->saved_total = 0;
         listing->more_failed = listing->saved_retry;
@@ -2428,7 +2473,7 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
                     g_free(dest->release_date); dest->release_date = g_steal_pointer(&src->release_date);
                     g_free(dest->detail); dest->detail = g_steal_pointer(&src->detail);
                 }
-                publish_saved_rows(self, job->listing.length);
+                publish_buffered_rows(self, job->listing.length);
             } else g_signal_emit(self, signals[LISTING_CHANGED], 0);
             break;
         }
@@ -2834,6 +2879,7 @@ static void finish_playlist_job(GObject *source, GAsyncResult *result, gpointer 
         if (!ok) g_signal_emit(self, self->playlist_write_signal, 0, playlist_failure(job, error));
         else if (managed) g_signal_emit(self, self->playlist_write_signal, 0, job->playlist_path, (gint)job->action);
         else {
+            invalidate_playlist_buffer(self);
             if (!g_strcmp0(job->playlist_path, self->path)) {
                 self->listing.edited = self->listing.has_more = TRUE;
                 if (self->find_pages) cancel_continuation(self);
@@ -3660,18 +3706,24 @@ static void browse_page(GeezerController *self, const gchar *path, gboolean more
      * replacement page is slow or later fails. */
     if (!more) clear_page_extras(self);
     cancel_continuation(self);
-    if (g_str_equal(destination, "/playlists") && (!more || self->playlist_view)) {
+    if (g_str_equal(destination, "/playlists")) {
         cancel(&self->browse_cancel);
         clear_pending_read(self, &self->reads[READ_PAGE]);
-        gsize count = more ? self->listing.playlist_shown + 50 : CLAMP(entries, (gsize)50, GEEZER_BROWSE_LIMIT);
-        if (!more) request_playlists(self);
+        if (more && self->listing.buffered && !self->listing.edited && !self->playlists) {
+            publish_buffered_rows(self, MIN((gsize)50, self->listing.buffered - self->listing.length));
+            return;
+        }
+        gsize count = more ? MIN(GEEZER_BROWSE_LIMIT, geezer_listing_loaded_count(&self->listing) + 50) :
+            CLAMP(entries, (gsize)50, GEEZER_BROWSE_LIMIT);
+        if (!more && self->listing.buffered) self->listing.edited = TRUE; /* Even if Refresh fails. */
+        if (!more || !self->playlist_view) request_playlists(self);
         if (self->playlists_cancel) self->playlist_page_size = count;
         if (self->playlists) publish_playlist_page(self, count, more);
         else { self->browsing = TRUE; changed(self); }
         return;
     }
     if (more && !self->listing.edited && self->listing.saved_total && !strcmp(destination, "/artists")) {
-        publish_saved_rows(self, MIN((gsize)50, self->listing.saved_total - self->listing.length));
+        publish_buffered_rows(self, MIN((gsize)50, self->listing.saved_total - self->listing.length));
         return;
     }
     Job *job = new_job(self, JOB_BROWSE);
@@ -3704,8 +3756,6 @@ static void browse_page(GeezerController *self, const gchar *path, gboolean more
         for (gsize i = 0; i < job->listing.length; ++i)
             job->listing.entries[i].path = g_strdup(self->listing.entries[job->offset + i].path);
     }
-    if (g_str_equal(job->path, "/playlists"))
-        self->playlist_page_size = job->append ? self->listing.length + 50 : job->restore_entries;
     self->browsing = TRUE;
     submit(self, job, &self->browse_cancel);
     changed(self);

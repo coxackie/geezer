@@ -6668,10 +6668,10 @@ static void render_listing(GeezerApplication *self, const GeezerListing *listing
     rebuild_search_sections(self, listing, path);
     rebuild_home(self, listing, path);
     if (!count && self->playlist_filter) {
-        adw_status_page_set_title(self->empty, listing->has_more ? "No matching playlists loaded" :
+        adw_status_page_set_title(self->empty, listing->has_more || listing->saved_partial ? "No matching playlists loaded" :
             self->playlist_filter == GEEZER_PLAYLIST_PERSONAL ? "No personal playlists" : "No added playlists");
         adw_status_page_set_description(self->empty, listing->has_more ?
-            "Load more playlists to keep looking." : "Choose All to see your playlist library.");
+            "Load more playlists to keep looking." : "Choose All to see your loaded playlists.");
         gtk_widget_set_visible(adw_status_page_get_child(self->empty), FALSE);
     } else if (!count) {
         gboolean connected = geezer_controller_authenticated(self->controller);

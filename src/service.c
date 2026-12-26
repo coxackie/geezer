@@ -82,7 +82,7 @@ enum item_kind { ITEM_TRACK, ITEM_ARTIST, ITEM_ALBUM, ITEM_PLAYLIST, ITEM_RADIO,
 struct page {
     cJSON *document, *array;
     enum item_kind kind;
-    bool pageable, local_slice, playlist_exact;
+    bool pageable, local_slice, playlist_exact, positioned;
     size_t total;
 };
 
@@ -1255,6 +1255,16 @@ static int parse_route(GeezerService *client, const char *input, struct route *r
     return 0;
 }
 
+/* Reserve a bounded local window once, rather than potentially moving a
+ * growing array on every row. Zeroed unused slots are safe on early failure. */
+static int reserve_buffer(GeezerService *client, GeezerListing *listing, size_t count)
+{
+    listing->entries = g_try_new0(GeezerEntry, count);
+    if (!listing->entries) return fail(client, "out of memory");
+    listing->buffered = count;
+    return 0;
+}
+
 /* Take the generated artwork URI, leaving the caller to free it only if
  * listing growth fails before the transfer. Other text is borrowed. */
 static int add_entry(GeezerService *client, GeezerListing *listing,
@@ -1263,11 +1273,12 @@ static int add_entry(GeezerService *client, GeezerListing *listing,
 {
     if (listing->length >= MAX_TRACKS)
         return fail(client, "listing exceeds %u entries", MAX_TRACKS);
-    GeezerEntry *items = realloc(listing->entries, (listing->length + 1) * sizeof(*items));
-    if (!items)
-        return fail(client, "out of memory");
-    listing->entries = items;
-    GeezerEntry *item = &items[listing->length];
+    if (listing->length >= listing->buffered) {
+        GeezerEntry *items = realloc(listing->entries, (listing->length + 1) * sizeof(*items));
+        if (!items) return fail(client, "out of memory");
+        listing->entries = items;
+    }
+    GeezerEntry *item = &listing->entries[listing->length];
     memset(item, 0, sizeof(*item));
     item->path = strdup(path);
     item->title = strdup(title ? title : "");
@@ -1373,6 +1384,18 @@ static bool artist_radio(const struct route *route)
     return !strcmp(route->kind, "artist") && !strcmp(route->action, "radio") && geezer_canonical_id_valid(route->id);
 }
 
+/* pageProfile may omit DATA, but every supplied identity must agree. */
+static bool profile_matches(const GeezerService *client, const cJSON *results)
+{
+    const cJSON *profile = single_field(results, "DATA");
+    const cJSON *user = single_field(profile, "USER_ID"), *alias = single_field(profile, "id");
+    char buf[33];
+    return (!profile || cJSON_IsObject(profile)) && (!user || !strcmp(client->user_id, decimal_id(user, buf))) &&
+        (!alias || !strcmp(client->user_id, decimal_id(alias, buf)));
+}
+
+static bool count_is(const cJSON *value, gint64 count);
+
 static int request_page(GeezerService *client, const struct route *route,
                         size_t offset, size_t limit, struct page *page, bool *check_exact)
 {
@@ -1409,7 +1432,7 @@ static int request_page(GeezerService *client, const struct route *route,
     const char *array_path = "data";
     char *public_url = NULL;
     bool invalid = false;
-    bool mix = !strcmp(kind, "mix"), mix_exact = false;
+    bool mix = !strcmp(kind, "mix"), mix_exact = false, search_exact = false;
     if (!strcmp(kind, "genre")) {
         page->pageable = false;
         page->local_slice = true;
@@ -1453,6 +1476,7 @@ static int request_page(GeezerService *client, const struct route *route,
             if (!cJSON_AddStringToObject(body, "user_id", client->user_id) ||
                 !cJSON_AddStringToObject(body, "tab", kind)) goto memory;
         } else if (!strcmp(kind, "search")) {
+            check_exact = &search_exact;
             const char *output = NULL;
             if (!strcmp(id, "track")) { output = "TRACK"; page->kind = ITEM_TRACK; }
             else if (!strcmp(id, "artist")) { output = "ARTIST"; page->kind = ITEM_ARTIST; }
@@ -1513,7 +1537,7 @@ static int request_page(GeezerService *client, const struct route *route,
     if (body && !mix && (!cJSON_AddNumberToObject(body, "start", page->local_slice ? 0 : (double)offset) ||
                          !cJSON_AddNumberToObject(body, "nb", requested_count))) goto memory;
     page->document = public_url ? request_json(client, public_url, NULL, NULL) :
-        gateway_checked(client, method, body, page->kind == ITEM_PLAYLIST ? &page->playlist_exact : check_exact);
+        gateway_checked(client, method, body, check_exact);
     free(public_url);
     cJSON_Delete(body);
     if (!page->document)
@@ -1543,8 +1567,17 @@ static int request_page(GeezerService *client, const struct route *route,
             return fail(client, "Deezer could not start a mix with this track");
         }
     }
-    if (page->playlist_exact)
-        page->playlist_exact = page->array == single_field(single_field(page->document, "results"), "data");
+    if (!strcmp(kind, "search")) {
+        const cJSON *section = single_field(page->document, "results");
+        bool exact = search_exact && page->array == single_field(section, "data");
+        const cJSON *start = single_field(results, "start");
+        if (start && (!exact || !count_is(start, offset))) {
+            cJSON_Delete(page->document);
+            return fail(client, "Deezer returned an inconsistent search offset");
+        }
+        page->positioned = start != NULL;
+        page->playlist_exact = page->kind == ITEM_PLAYLIST && exact;
+    }
     page->total = page_total(results);
     if (!cJSON_IsArray(page->array) || (artist_radio(route) &&
         (!gateway_error_clear(results) || cJSON_GetArraySize(page->array) > (int)MIN(limit, PAGE_SIZE)))) {
@@ -2257,12 +2290,8 @@ static bool count_is(const cJSON *value, gint64 count)
 /* The raw array, not the number of published cards, must agree with every
  * supplied field. Keep the first known total even when later pages omit it.
  * A returned count alone is not a collection total. */
-static enum saved_extent saved_page_extent(const struct page *page, const char *tab,
-                                            size_t offset, size_t count, gint64 *expected_total)
+static enum saved_extent section_extent(const cJSON *section, size_t offset, size_t count, gint64 *expected_total)
 {
-    const cJSON *section = single_field(page->document, "results");
-    if (page->kind != ITEM_TRACK) section = single_field(single_field(section, "TAB"), tab);
-    if (single_field(section, "data") != page->array) return SAVED_INVALID;
     const cJSON *total = single_field(section, "total"), *upper = single_field(section, "TOTAL");
     const cJSON *returned = single_field(section, "count"), *filtered = single_field(section, "filtered_count");
     const cJSON *start = single_field(section, "start"), *next = single_field(section, "next");
@@ -2281,6 +2310,26 @@ static enum saved_extent saved_page_extent(const struct page *page, const char *
     bool continues = n > after || (next && !cJSON_IsNull(next)) || cJSON_IsTrue(more);
     if (continues && (end || !count)) return SAVED_INVALID;
     return end ? SAVED_END : continues ? SAVED_MORE : SAVED_UNKNOWN;
+}
+
+static enum saved_extent saved_page_extent(const struct page *page, const char *tab,
+                                            size_t offset, size_t count, gint64 *expected_total)
+{
+    const cJSON *section = single_field(page->document, "results");
+    if (page->kind != ITEM_TRACK) section = single_field(single_field(section, "TAB"), tab);
+    if (single_field(section, "data") != page->array) return SAVED_INVALID;
+    return section_extent(section, offset, count, expected_total);
+}
+
+/* playlist.getSongs has the same raw pagination contract for browsing and
+ * queue collection. Only a complete first response may ignore the limit. */
+static enum saved_extent song_page_extent(struct page *page, bool exact, size_t offset,
+                                          size_t count, size_t limit, gint64 *total)
+{
+    enum saved_extent extent = exact ? saved_page_extent(page, NULL, offset, count, total) : SAVED_INVALID;
+    if (count > limit && (offset || extent != SAVED_END)) return SAVED_INVALID;
+    if (extent != SAVED_INVALID) page->positioned = field(field(page->document, "results"), "start") != NULL;
+    return extent;
 }
 
 static gint compare_saved_entries(gconstpointer a, gconstpointer b)
@@ -2346,8 +2395,25 @@ static int browse_entries(GeezerService *client, const char *path, size_t offset
     if (!result) {
         struct page page;
         bool saved = !*route.id && !*route.action && (!strcmp(route.kind, "artists") || !strcmp(route.kind, "albums"));
+        bool songs = !strcmp(route.kind, "loved") || !strcmp(route.kind, "playlist");
         bool exact = false;
-        result = request_page(client, &route, offset, limit, &page, saved ? &exact : NULL);
+        result = request_page(client, &route, offset, limit, &page, saved || songs ? &exact : NULL);
+        size_t count = !result && !saved ? (size_t)cJSON_GetArraySize(page.array) : 0;
+        size_t take = limit;
+        if (!result && songs) {
+            gint64 total = -1;
+            enum saved_extent extent = song_page_extent(&page, exact, offset, count, limit, &total);
+            if (extent == SAVED_INVALID)
+                result = fail(client, "Deezer returned incomplete or inconsistent playlist pagination");
+            else if (count > limit) {
+                take = MIN(count, MAX_BROWSE_LIMIT);
+                result = reserve_buffer(client, out, take);
+            }
+            if (result < 0) cJSON_Delete(page.document);
+            out->song_total = total;
+            out->song_extent_known = extent != SAVED_UNKNOWN;
+            out->has_more = extent == SAVED_MORE || (extent == SAVED_UNKNOWN && count == limit);
+        }
         if (!result && saved) {
             result = browse_saved_entries(client, &page, route.kind, offset, limit, exact, out);
             cJSON_Delete(page.document);
@@ -2356,16 +2422,16 @@ static int browse_entries(GeezerService *client, const char *path, size_t offset
             gboolean album = !strcmp(route.kind, "album") && !*route.action;
             bool public_track = artist_radio(&route);
             g_autoptr(GArray) unknown = album ? g_array_new(FALSE, FALSE, sizeof(size_t)) : NULL;
-            size_t count = (size_t)cJSON_GetArraySize(page.array);
             size_t visible = 0;
             const cJSON *item;
             cJSON_ArrayForEach(item, page.array) {
                 if (page.local_slice && visible++ < offset)
                     continue;
-                if (out->length == limit) {
+                if (out->length == take) {
                     if (page.local_slice) out->has_more = true;
                     break;
                 }
+                if (cancelled(client)) { result = fail(client, "request cancelled"); break; }
                 result = entry_from_json(client, item, page.kind, public_track, out);
                 if (result < 0) break;
                 GeezerEntry *entry = &out->entries[out->length - 1];
@@ -2383,8 +2449,18 @@ static int browse_entries(GeezerService *client, const char *path, size_t offset
                 }
             }
             out->playable = page.kind == ITEM_TRACK;
-            out->offset_pages = page.pageable && !page.local_slice;
-            if (!page.local_slice)
+            if (!result && songs && count > limit) {
+                out->length = limit;
+                out->has_more = TRUE;
+                out->saved_partial = take < count;
+                page.total = count;
+            }
+            out->offset_pages = page.pageable && !page.local_slice && !out->buffered;
+            if (out->offset_pages) {
+                out->page_length = count;
+                out->page_positioned = page.positioned;
+            }
+            if (!page.local_slice && !songs)
                 out->has_more = page.pageable && count &&
                                 (page.total ? offset + out->length < page.total : count >= limit);
             gboolean smart = !strcmp(route.kind, "smart");
@@ -2540,14 +2616,11 @@ static int read_playlist_library(GeezerService *client, size_t offset, size_t li
     cJSON_Delete(body);
     if (!doc) return -1;
 
-    const cJSON *results = single_field(doc, "results"), *profile = single_field(results, "DATA");
-    const cJSON *user = single_field(profile, "USER_ID"), *section = single_field(single_field(results, "TAB"), "playlists");
+    const cJSON *results = single_field(doc, "results");
+    const cJSON *section = single_field(single_field(results, "TAB"), "playlists");
     const cJSON *rows = single_field(section, "data");
-    char user_buf[33];
     int result = 0;
-    const cJSON *alias = single_field(profile, "id");
-    if ((profile && !cJSON_IsObject(profile)) || (user && strcmp(client->user_id, decimal_id(user, user_buf))) ||
-        (alias && strcmp(client->user_id, decimal_id(alias, user_buf))))
+    if (!profile_matches(client, results))
         result = fail(client, "Deezer returned a different playlist profile");
     else if (!cJSON_IsArray(rows) || !gateway_error_clear(doc))
         result = fail(client, "Deezer returned an invalid playlist library");
@@ -2555,10 +2628,22 @@ static int read_playlist_library(GeezerService *client, size_t offset, size_t li
         result = PLAYLIST_BROWSE_ONLY;
     g_autoptr(GHashTable) seen = snapshot ? g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL) : NULL;
     bool identities = true, hidden_member = false;
-    size_t visible = 0;
+    size_t visible = 0, raw = 0;
+    if (!result && !snapshot && out) {
+        /* A wide read is a local window, not a cursor or membership proof.
+         * Check the raw extent before hiding Loved or special playlists. */
+        size_t count = (size_t)cJSON_GetArraySize(rows);
+        const cJSON *start = single_field(section, "start");
+        if (start && !count_is(start, 0))
+            result = fail(client, "Deezer returned an unexpected playlist library offset");
+        else if (count && !offset && limit == MAX_BROWSE_LIMIT)
+            result = reserve_buffer(client, out, MIN(count, MAX_BROWSE_LIMIT));
+        out->saved_partial = !exact || count > MAX_BROWSE_LIMIT ||
+            section_extent(section, 0, count, NULL) != SAVED_END;
+    }
     const cJSON *item;
     cJSON_ArrayForEach(item, rows) {
-        if (result < 0 || cancelled(client)) break;
+        if (result < 0 || cancelled(client) || (!snapshot && ++raw > MAX_BROWSE_LIMIT)) break;
         const cJSON *key = single_field(item, "PLAYLIST_ID");
         char buf[33], owner_buf[33];
         const char *id = entity_id(key ? key : single_field(item, "id"), buf);
@@ -2590,6 +2675,11 @@ static int read_playlist_library(GeezerService *client, size_t offset, size_t li
             out->has_more = TRUE;
             break;
         }
+        if (!*id) {
+            if (!out->length) result = fail(client, "list entry has no valid ID");
+            else out->saved_partial = TRUE;
+            break;
+        }
         result = entry_from_json(client, item, ITEM_PLAYLIST, false, out);
         if (!result && exact) {
             GeezerEntry *entry = &out->entries[out->length - 1];
@@ -2605,6 +2695,9 @@ static int read_playlist_library(GeezerService *client, size_t offset, size_t li
             entry->playlist_followable = snapshot && access.followable && playlist_favourite_agrees(item, true);
         }
     }
+    if (out && out->buffered) out->buffered = out->length; /* Exclude hidden rows. */
+    if (!result && out && out->saved_partial)
+        out->notice = g_strdup("Only the returned playlists are available. The library may be incomplete.");
     if (!identities && out)
         for (size_t i = 0; i < out->length; ++i) out->entries[i].playlist_followable = FALSE;
     if (membership) {
@@ -3112,7 +3205,7 @@ static int append_tracks(GeezerService *client, const struct route *route, const
     bool public_fields = artist_radio(route);
     const cJSON *item;
     /* Only compare whole pages: individual duplicate occurrences belong in the queue. */
-    if (check_repeat && received >= PAGE_SIZE && tracks->len >= received) {
+    if (check_repeat && received) {
         size_t i = tracks->len - received;
         cJSON_ArrayForEach(item, page->array) {
             const GeezerTrack *previous = g_ptr_array_index(tracks, i);
@@ -3146,6 +3239,7 @@ static int service_collect(GeezerService *client, const char *path, GPtrArray *t
     bool playlist = !strcmp(route.kind, "playlist") || !strcmp(route.kind, "loved");
     gint64 expected_total = -1;
     bool promised = false;
+    size_t previous = 0;
     int result;
     for (;;) {
         struct page page;
@@ -3157,22 +3251,21 @@ static int service_collect(GeezerService *client, const char *path, GPtrArray *t
         size_t received = (size_t)cJSON_GetArraySize(page.array);
         bool more, check_repeat;
         if (playlist) {
-            enum saved_extent extent = exact ?
-                saved_page_extent(&page, route.kind, offset, received, &expected_total) : SAVED_INVALID;
-            if (extent == SAVED_INVALID || (promised && !received) ||
-                (received > PAGE_SIZE && (offset || extent != SAVED_END)))
+            enum saved_extent extent = song_page_extent(&page, exact, offset, received, PAGE_SIZE, &expected_total);
+            if (extent == SAVED_INVALID || (promised && !received))
                 result = fail(client, "Deezer returned incomplete or inconsistent playlist pagination");
             else if (expected_total > MAX_TRACKS)
                 result = fail(client, "queue exceeds %u tracks", MAX_TRACKS);
             promised = extent == SAVED_MORE;
             more = promised || (extent == SAVED_UNKNOWN && received == PAGE_SIZE);
             /* A matching start distinguishes an intentional duplicate block from a replay. */
-            check_repeat = !field(field(page.document, "results"), "start");
+            check_repeat = received == PAGE_SIZE && !page.positioned;
         } else {
             more = page.pageable && received && (page.total ? offset + received < page.total : received >= PAGE_SIZE);
-            check_repeat = !page.total;
+            check_repeat = page.pageable && !page.positioned && (more || received >= PAGE_SIZE);
         }
-        if (!result) result = append_tracks(client, &route, &page, received, check_repeat, unknown, tracks);
+        if (!result) result = append_tracks(client, &route, &page, received, check_repeat && previous == received, unknown, tracks);
+        previous = received;
         cJSON_Delete(page.document);
         if (result < 0 || !more) break;
     }

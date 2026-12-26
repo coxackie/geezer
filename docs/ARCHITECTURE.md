@@ -387,7 +387,9 @@ filtering or when no grid is available to scroll.
 **Playlists** and the track submenu share one provider-ordered snapshot. Only
 its browse page owns a sorted, filtered index: pagination exposes matching
 cards in batches of 50, while actions still identify rows by provider index and
-path. Browse-only fallback sorts loaded entries and never grants write access.
+path. The browse-only fallback reveals one bounded response in local batches
+for this visit. It sorts loaded entries and never grants write access or proves
+membership. Refresh, edits and account changes invalidate it.
 
 Library Find scans the retained saved entries or the selected playlist group
 in sort order. A byte per source position marks which matches to display, 50

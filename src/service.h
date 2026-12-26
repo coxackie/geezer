@@ -155,8 +155,12 @@ gboolean geezer_service_home_discovery(GeezerService *service, const gchar *acco
  * unproven or rows were capped; never fetch another offset for this buffer.
  * Ordinary remote pages stay in provider order with individual added_key values.
  * Contradictory pagination stops without buffering or appending a suspect tail.
- * /playlists slices the profile playlist tab locally, after excluding Loved, with the
- * ordinary 10000-row browse window. It is not a verified picker snapshot.
+ * /playlist/ID and /loved validate raw song counts, offsets and end markers.
+ * An explicitly complete first overdelivery retains up to 10000 songs locally
+ * (buffered); length is the requested prefix. Never resume it remotely.
+ * /playlists slices the profile playlist tab locally, after excluding Loved, with a
+ * 10000-raw-row window. saved_partial distinguishes an unproven or capped end
+ * from exhausting that window. It is never a verified picker snapshot.
  * /recents reads one account-history snapshot with nb=100 at offset zero,
  * returning up to MIN(limit, GEEZER_RECENTS_MAX_ITEMS) tracks in provider
  * order, including duplicates. It never advertises another page. A nonzero
