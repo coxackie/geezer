@@ -440,7 +440,7 @@ static gboolean read_state(const gchar *name, gsize limit, cJSON **out, GError *
     return ok;
 }
 
-static gboolean publish(int dir, const gchar *name, const gchar *json, GError **error)
+static gboolean publish(int dir, const gchar *name, const gchar *json, guint flags, GError **error)
 {
     g_autofree gchar *uuid = g_uuid_string_random();
     g_autofree gchar *tmp = g_strconcat(".state-", uuid, NULL);
@@ -456,7 +456,11 @@ static gboolean publish(int dir, const gchar *name, const gchar *json, GError **
     }
     if (ok && fsync(fd) < 0) ok = io_error(error, "Cannot sync state file");
     if (close(fd) < 0 && ok) ok = io_error(error, "Cannot close state file");
-    if (ok && renameat(dir, tmp, dir, name) < 0) ok = io_error(error, "Cannot replace state file");
+    if (ok && renameat2(dir, tmp, dir, name, flags) < 0) {
+        if (flags == RENAME_NOREPLACE && errno == EEXIST)
+            return unlinkat(dir, tmp, 0) == 0 || io_error(error, "Cannot discard temporary state file");
+        ok = io_error(error, "Cannot replace state file");
+    }
     if (!ok) unlinkat(dir, tmp, 0);
     return ok;
 }
@@ -475,10 +479,10 @@ static gboolean open_for_update(const gchar *name, gboolean create, int *dir, GE
     return TRUE;
 }
 
-static gboolean update_state(const gchar *name, const gchar *json, GError **error)
+static gboolean update_state(const gchar *name, const gchar *json, guint flags, GError **error)
 {
     g_autofd int dir = -1;
-    if (!open_for_update(name, TRUE, &dir, error) || !publish(dir, name, json, error)) return FALSE;
+    if (!open_for_update(name, TRUE, &dir, error) || !publish(dir, name, json, flags, error)) return FALSE;
     return fsync(dir) == 0 || io_error(error, "Cannot sync state directory");
 }
 
@@ -491,29 +495,43 @@ static gchar *session_filename(const gchar *id, GError **error)
     return g_strconcat(id, ".json", NULL);
 }
 
-GeezerSession *geezer_session_load(const gchar *id, GError **error)
+GeezerSession *geezer_session_load(const gchar *id, gboolean empty_if_missing, GError **error)
 {
     g_autofree gchar *name = session_filename(id, error);
     g_autoptr(cJSON) root = NULL;
-    if (!name || !read_state(name, GEEZER_SESSION_MAX_BYTES, &root, error) || !root) return NULL;
-    return decode(root, id, error);
+    if (!name || !read_state(name, GEEZER_SESSION_MAX_BYTES, &root, error)) return NULL;
+    if (root) return decode(root, id, error);
+    if (!empty_if_missing) return NULL;
+    GeezerSession *session = geezer_session_new();
+    session->account_id = g_strdup(id);
+    return session;
 }
 
-gboolean geezer_session_save(const GeezerSession *s, GError **error)
+static gboolean write_session(const GeezerSession *s, guint flags, GError **error)
 {
     g_autofree gchar *json = encode(s, error);
     if (!json) return FALSE;
     g_autofree gchar *name = session_filename(s->account_id, error);
-    return name && update_state(name, json, error);
+    return name && update_state(name, json, flags, error);
 }
 
+gboolean geezer_session_save(const GeezerSession *s, GError **error)
+{ return write_session(s, 0, error); }
+
+gboolean geezer_session_save_if_absent(const GeezerSession *s, GError **error)
+{ return write_session(s, RENAME_NOREPLACE, error); }
+
 gboolean geezer_session_remove(const gchar *id, gboolean (*remove_profile)(const gchar *, GError **),
-                               GError **error)
+                               GeezerSessionRollback *rollback, GError **error)
 {
+    if (rollback) *rollback = GEEZER_SESSION_UNCHANGED;
     g_autofree gchar *name = session_filename(id, error);
     g_autofd int dir = -1;
     if (!name || !open_for_update(name, FALSE, &dir, error)) return FALSE;
-    if (dir < 0) return remove_profile(id, error);
+    if (dir < 0) {
+        if (rollback) *rollback = GEEZER_SESSION_ABSENT;
+        return remove_profile(id, error);
+    }
 
     g_autofree gchar *uuid = g_uuid_string_random();
     g_autofree gchar *staged = g_strconcat(".", name, "-", uuid, NULL);
@@ -524,8 +542,10 @@ gboolean geezer_session_remove(const gchar *id, gboolean (*remove_profile)(const
 
     /* Never overwrite a newer save on rollback. After profile removal,
      * cleanup failure cannot bring the listener back. */
-    if (!ok && renameat2(dir, staged, dir, name, RENAME_NOREPLACE) < 0)
+    if (!ok && renameat2(dir, staged, dir, name, RENAME_NOREPLACE) < 0) {
+        if (rollback) *rollback = GEEZER_SESSION_ROLLBACK_FAILED;
         g_prefix_error(error, "Could not restore the saved queue: %s. ", g_strerror(errno));
+    }
     if (ok && unlinkat(dir, staged, 0) < 0)
         g_message("Could not discard removed playback queue: %s", g_strerror(errno));
     if (fsync(dir) < 0) g_message("Could not sync playback state directory: %s", g_strerror(errno));
@@ -569,5 +589,5 @@ gboolean geezer_window_save(const GeezerSessionLayout *layout, GError **error)
         g_ascii_dtostr(queue, sizeof queue, width_or_default(layout->queue_width)),
         layout->queue_open ? "true" : "false", g_ascii_dtostr(volume, sizeof volume, layout->volume),
         layout->background_notice_sent ? "true" : "false");
-    return update_state(WINDOW_FILE, json, error);
+    return update_state(WINDOW_FILE, json, 0, error);
 }

@@ -334,6 +334,9 @@ bookmark for an ordinary resolve on Play; neither retries in the background.
 - `<id>.json` requires a matching `account_id` even for an empty queue. Every
   occurrence requires a Deezer track ID. The controller checks the verified
   listener again before restoring; restore neither starts audio nor sets volume.
+  Only a missing file starts an empty session, not a failed read. Shuffle and
+  Repeat edits during verification override just those modes, not the saved
+  queue or bookmark. A changed shuffle order affects only future rows.
 
 Keep filesystem work on workers and pass detached snapshots, not live controller
 structs. An explicit Open, account change or newer layout edit must win over a

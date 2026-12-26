@@ -56,19 +56,28 @@ gboolean geezer_session_valid(const GeezerSession *session);
 /* Blocking filesystem operations under the private XDG state directory.
  * Account IDs are 1..32 ASCII decimal digits with no leading zero. Save uses
  * account_id for the filename; load rejects any mismatch. A saved empty queue
- * loads as a newly owned session, whereas a missing file returns NULL without
- * error. Reads never create or repair files.
+ * loads as a newly owned session. Only confirmed absence returns a new empty
+ * session when requested, otherwise NULL. Reads never create or repair files.
  * V1 ignores unknown JSON members and does not re-emit them. Invalid data,
  * unsupported versions and I/O failures return NULL/FALSE with an error.
  * The reader bounds nesting to 16, root/item members to 64, JSON number tokens
  * to 64 bytes, and tree slots to 11 + 14 per maximum queue item (1,400,011).
  * Saves exceeding the file or item budget fail; the queue is never truncated. */
-GeezerSession *geezer_session_load(const gchar *id, GError **error);
+GeezerSession *geezer_session_load(const gchar *id, gboolean empty_if_missing, GError **error);
 gboolean geezer_session_save(const GeezerSession *session, GError **error);
+/* Publish atomically only if the name is still free. A competing save wins. */
+gboolean geezer_session_save_if_absent(const GeezerSession *session, GError **error);
+
+typedef enum {
+    GEEZER_SESSION_UNCHANGED, /* Original file untouched or restored. */
+    GEEZER_SESSION_ABSENT,    /* Nothing to stage; an exit save must not replace. */
+    GEEZER_SESSION_ROLLBACK_FAILED /* Leave the destination alone. */
+} GeezerSessionRollback;
+
 /* Call remove_profile synchronously after staging any saved queue. A missing
- * queue does not prevent removal. On failure restore the original file. */
+ * queue does not prevent removal. On failure report the queue rollback outcome. */
 gboolean geezer_session_remove(const gchar *id, gboolean (*remove_profile)(const gchar *, GError **),
-                               GError **error);
+                               GeezerSessionRollback *rollback, GError **error);
 
 /* A missing window file succeeds with default widths, closed Queue and volume
  * 1.0. Pane fields default independently if missing or invalid; volume must be

@@ -104,7 +104,10 @@ or an explicit account choice. Never try a different listener automatically.
   by renaming it in its own directory, so a malformed snapshot can be removed
   without decoding or copying it. Discard it only after profile removal succeeds.
   On failure, attempt to restore the queue without overwriting a newer file, and
-  restore the selection if needed. Recovery itself can fail. These steps are not
-  a single crash-atomic transaction across configuration and state directories.
+  restore the selection if needed. If Quit overlaps an active removal, retain
+  the latest snapshot until the outcome is known. Never recreate a removed
+  queue or overwrite a competing save on rollback. Recovery itself can fail.
+  These steps are not a single crash-atomic transaction across configuration
+  and state directories.
 
 See [manual acceptance and failure checks](TESTING.md#multi-account-acceptance).

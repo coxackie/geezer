@@ -10601,7 +10601,7 @@ static void test_playlist_title(void) { run_display_fixture(check_playlist_title
 static GeezerSession *load_saved_session(const gchar *id)
 {
     g_autoptr(GError) error = NULL;
-    GeezerSession *saved = geezer_session_load(id, &error);
+    GeezerSession *saved = geezer_session_load(id, FALSE, &error);
     g_assert_no_error(error);
     g_assert_nonnull(saved);
     g_assert_cmpstr(saved->account_id, ==, id);
@@ -11571,7 +11571,7 @@ static void test_multi_account(void)
     run_display_fixture_full(check_multi_account, TRUE);
     g_autofree gchar *removed = geezer_profile_path("42", NULL);
     g_assert_false(g_file_test(removed, G_FILE_TEST_EXISTS));
-    g_assert_null(geezer_session_load("42", NULL));
+    g_assert_null(geezer_session_load("42", FALSE, NULL));
 }
 
 /* Only armed in isolated account fixtures with no outgoing queue.
@@ -11579,9 +11579,34 @@ static void test_multi_account(void)
 enum { SYNC_NONE, SYNC_FILE, SYNC_DIRECTORY };
 static gint fail_sync;
 
+/* Stop just after staging the old queue, not at a configuration or exit sync. */
+static struct stat removal_directory;
+static gint hold_removal;
+static enum { REMOVE_OK, REMOVE_FAIL, REMOVE_CONFLICT, REMOVE_ABSENT_FAIL, REMOVE_ABSENT_CONFLICT } removal_result;
+static GAsyncQueue *removal_staged, *removal_release;
+
+static gboolean fail_unstaged_removal(const gchar *id, GError **error)
+{
+    g_assert_cmpstr(id, ==, "42");
+    g_async_queue_push(removal_staged, GINT_TO_POINTER(1));
+    g_assert_nonnull(g_async_queue_timeout_pop(removal_release, 10 * G_USEC_PER_SEC));
+    g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_ACCES, "Synthetic profile removal failure");
+    return FALSE;
+}
+
 int __real_fsync(int fd);
 int __wrap_fsync(int fd)
 {
+    if (g_atomic_int_get(&hold_removal)) {
+        struct stat st;
+        g_assert_cmpint(fstat(fd, &st), ==, 0);
+        if (st.st_dev == removal_directory.st_dev && st.st_ino == removal_directory.st_ino &&
+            g_atomic_int_compare_and_exchange(&hold_removal, TRUE, FALSE)) {
+            g_async_queue_push(removal_staged, GINT_TO_POINTER(1));
+            g_assert_nonnull(g_async_queue_timeout_pop(removal_release, 10 * G_USEC_PER_SEC));
+            if (removal_result != REMOVE_OK) { errno = EIO; return -1; }
+        }
+    }
     if (g_atomic_int_get(&fail_sync)) {
         struct stat st;
         g_assert_cmpint(fstat(fd, &st), ==, 0);
@@ -11740,7 +11765,7 @@ static void install_offline(GeezerApplication *app, const gchar *name G_GNUC_UNU
     geezer_controller_test_set_transport(geezer_application_test_controller(app), offline_transport, NULL);
 }
 
-static void remove_profile_row(GtkWindow *window, AdwPreferencesDialog *prefs, GtkWidget *row, const gchar *response)
+static void request_profile_removal(GtkWindow *window, GtkWidget *row, const gchar *response)
 {
     GtkMenuButton *button = GTK_MENU_BUTTON(find_widget(row, GTK_TYPE_MENU_BUTTON));
     gtk_menu_button_popup(button);
@@ -11752,7 +11777,100 @@ static void remove_profile_row(GtkWindow *window, AdwPreferencesDialog *prefs, G
         g_main_context_iteration(NULL, TRUE);
     g_assert_cmpstr(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(dialog)), ==, "Remove from Geezer?");
     click_response(window, ADW_ALERT_DIALOG(dialog), response);
+}
+
+static void remove_profile_row(GtkWindow *window, AdwPreferencesDialog *prefs, GtkWidget *row, const gchar *response)
+{
+    request_profile_removal(window, row, response);
     while (!gtk_widget_get_sensitive(GTK_WIDGET(prefs))) g_main_context_iteration(NULL, TRUE);
+}
+
+static void quit_during_removal(GeezerApplication *app, GtkWindow *window)
+{
+    AdwApplicationWindow *parent = ADW_APPLICATION_WINDOW(window);
+    GeezerController *controller = geezer_application_test_controller(app);
+    install_profile_transport(controller, TRUE);
+    g_autofree gchar *arl = g_strnfill(64, 'a');
+    connect_first_listener(parent, controller, arl);
+    geezer_controller_set_send_listening_history(controller, FALSE);
+    gboolean absent = removal_result == REMOVE_ABSENT_FAIL || removal_result == REMOVE_ABSENT_CONFLICT;
+    if (!absent) {
+        GeezerSession *old = geezer_session_new();
+        old->account_id = g_strdup("42");
+        g_assert_true(geezer_session_save(old, NULL));
+        geezer_session_free(old);
+    }
+    play_fixture_track(controller);
+    while (!geezer_controller_can_switch(controller)) g_main_context_iteration(NULL, TRUE);
+    AdwPreferencesDialog *prefs = open_preferences(parent);
+    GtkWidget *row = account_row(open_accounts(prefs), TWIN_NAME, NULL);
+    g_assert_nonnull(row);
+    if (absent) {
+        /* With nothing to stage there is no directory sync before profile removal. */
+        geezer_account_test_set_remove_profile(fail_unstaged_removal);
+    } else {
+        g_autofree gchar *state = g_build_filename(test_home, "state", "geezer", NULL);
+        g_assert_cmpint(g_stat(state, &removal_directory), ==, 0);
+        g_atomic_int_set(&hold_removal, TRUE);
+    }
+    request_profile_removal(window, row, "remove");
+    g_assert_nonnull(g_async_queue_timeout_pop(removal_staged, 5 * G_USEC_PER_SEC));
+    g_assert_false(geezer_controller_can_switch(controller));
+    g_autoptr(GError) error = NULL;
+    g_assert_null(geezer_session_load("42", FALSE, &error));
+    g_assert_no_error(error);
+    g_action_group_activate_action(G_ACTION_GROUP(app), "quit", NULL);
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(window)));
+    if (removal_result == REMOVE_CONFLICT || removal_result == REMOVE_ABSENT_CONFLICT) {
+        /* Neither rollback nor the exit save may replace a newer file. */
+        GeezerSession *newer = geezer_session_new();
+        newer->account_id = g_strdup("42");
+        GeezerSessionItem *item = g_new0(GeezerSessionItem, 1);
+        item->id = g_strdup("123457");
+        item->serial = 7;
+        g_ptr_array_add(newer->items, item);
+        g_assert_true(geezer_session_save(newer, NULL));
+        geezer_session_free(newer);
+    }
+    g_async_queue_push(removal_release, GINT_TO_POINTER(1));
+}
+
+static void test_quit_during_removal(gconstpointer data)
+{
+    if (!require_gui_display()) return;
+    if (!g_test_subprocess()) { trap_gui_fixture(); return; }
+    removal_result = GPOINTER_TO_INT(data);
+    removal_staged = g_async_queue_new();
+    removal_release = g_async_queue_new();
+    run_display_fixture_full(quit_during_removal, TRUE);
+    g_async_queue_unref(removal_staged);
+    g_async_queue_unref(removal_release);
+    GeezerConfig global = {0};
+    g_assert_true(geezer_config_load(&global, NULL));
+    g_assert_cmpstr(global.active_id, ==, removal_result == REMOVE_OK ? "" : "42");
+    geezer_config_clear(&global);
+    g_autofree gchar *profile = geezer_profile_path("42", NULL);
+    if (removal_result == REMOVE_OK) {
+        g_assert_false(g_file_test(profile, G_FILE_TEST_EXISTS));
+        g_autoptr(GError) error = NULL;
+        g_assert_null(geezer_session_load("42", FALSE, &error));
+        g_assert_no_error(error);
+        return;
+    }
+    g_assert_true(g_file_test(profile, G_FILE_TEST_IS_REGULAR));
+    GeezerSession *saved = load_saved_session("42");
+    g_assert_cmpuint(saved->items->len, ==, 1);
+    GeezerSessionItem *item = saved->items->pdata[0];
+    if (removal_result == REMOVE_CONFLICT || removal_result == REMOVE_ABSENT_CONFLICT) {
+        g_assert_cmpstr(item->id, ==, "123457");
+        g_assert_cmpuint(item->serial, ==, 7);
+    } else {
+        g_assert_cmpstr(item->id, ==, "123456");
+        g_assert_cmpuint(saved->cursor, ==, 0);
+        g_assert_true(saved->resumable);
+        g_assert_cmpint(saved->position_us, >, 0);
+    }
+    geezer_session_free(saved);
 }
 
 static void check_offline_accounts(GeezerApplication *app, GtkWindow *window)
@@ -11775,7 +11893,7 @@ static void check_offline_accounts(GeezerApplication *app, GtkWindow *window)
     geezer_session_free(load_saved_session("42"));
     remove_profile_row(window, prefs, row, "remove");
     g_assert_false(g_file_test(first, G_FILE_TEST_EXISTS));
-    g_assert_null(geezer_session_load("42", NULL));
+    g_assert_null(geezer_session_load("42", FALSE, NULL));
     GeezerConfig config = {0};
     g_assert_true(geezer_config_load(&config, NULL));
     g_assert_cmpstr(config.active_id, ==, "");
@@ -11816,8 +11934,8 @@ static void test_offline_accounts(void)
     g_assert_true(fixture.completed);
     g_autoptr(GPtrArray) remaining = geezer_profiles_load(NULL);
     g_assert_cmpuint(remaining->len, ==, 0);
-    g_assert_null(geezer_session_load("42", NULL));
-    g_assert_null(geezer_session_load("43", NULL));
+    g_assert_null(geezer_session_load("42", FALSE, NULL));
+    g_assert_null(geezer_session_load("43", FALSE, NULL));
 }
 
 typedef struct {
@@ -14877,8 +14995,131 @@ static void test_window_quit(gconstpointer data)
     g_weak_ref_clear(&app);
 }
 
+static void recover_window_file(GeezerApplication *app, GtkWindow *window)
+{
+    /* The first-run prompt is presented only after the startup read. */
+    g_test_assert_expected_messages();
+    g_autofree gchar *blocker = g_build_filename(test_home, "window-link", NULL);
+    g_assert_cmpint(g_unlink(blocker), ==, 0);
+    assert_pane_preferences(app, (const gdouble[]){0, 0});
+    assert_queue_open(app, window, FALSE);
+
+    GeezerController *controller = geezer_application_test_controller(app);
+    connect_playback_account(controller);
+    const gchar *path = "/track/123457";
+    g_assert_true(geezer_controller_queue_paths(controller, &path, 1, GEEZER_QUEUE_NEXT));
+    while (!geezer_controller_queue(controller)->len) g_main_context_iteration(NULL, TRUE);
+}
+
+static void edit_recovered_window(GeezerApplication *app, GtkWindow *window)
+{
+    recover_window_file(app, window);
+    g_action_group_activate_action(G_ACTION_GROUP(app), "queue", NULL);
+    assert_queue_open(app, window, TRUE);
+}
+
+static void test_window_read_failure(gconstpointer data)
+{
+    if (!require_gui_display()) return;
+    if (!g_test_subprocess()) { trap_gui_fixture(); return; }
+    gboolean edit = GPOINTER_TO_INT(data);
+    GeezerSessionLayout layout = {.navigation_width=212, .queue_width=323, .queue_open=!edit,
+                                  .volume=0.37, .background_notice_sent=TRUE};
+    g_assert_true(geezer_window_save(&layout, NULL));
+    /* A second link makes this valid file unsafe to read, even as root. */
+    g_autofree gchar *file = g_build_filename(test_home, "state", "geezer", "window", NULL);
+    g_autofree gchar *blocker = g_build_filename(test_home, "window-link", NULL);
+    g_assert_cmpint(link(file, blocker), ==, 0);
+    g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE, "*could not restore the window:*");
+    run_display_fixture_full(edit ? edit_recovered_window : recover_window_file, TRUE);
+    g_assert_true(geezer_window_load(&layout, NULL));
+    g_assert_cmpfloat(layout.volume, ==, 0.37);
+    g_assert_cmpfloat(layout.navigation_width, ==, 212);
+    g_assert_cmpfloat(layout.queue_width, ==, 323);
+    g_assert_true(layout.queue_open);
+    g_assert_true(layout.background_notice_sent);
+    GeezerSession *saved = load_saved_session("42");
+    g_assert_cmpuint(saved->items->len, ==, 1);
+    g_assert_cmpstr(((GeezerSessionItem *)saved->items->pdata[0])->id, ==, "123457");
+    geezer_session_free(saved);
+}
+
+static gint startup_auth_held;
+
+static int startup_link_transport(void *data, const char *url, const char *json, const char *cookie,
+                                  unsigned char **out, size_t *length, char *error, size_t size)
+{
+    if (strstr(url, "method=deezer.getUserData&") && g_atomic_int_compare_and_exchange(&startup_auth_held, FALSE, TRUE))
+        g_assert_nonnull(g_async_queue_timeout_pop(data, 10 * G_USEC_PER_SEC));
+    return preferences_transport(NULL, url, json, cookie, out, length, error, size);
+}
+
+static void install_startup_link_transport(GeezerApplication *app, GAsyncQueue *gate)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    geezer_controller_test_set_transport(controller, startup_link_transport, gate);
+    connect_source_audio(geezer_controller_player(controller), "source-audio");
+}
+
+static void startup_link_reply(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
+{
+    *(GAsyncResult **)data = g_object_ref(result);
+}
+
+static void interrupt_startup_link(GeezerApplication *app, GFile **files G_GNUC_UNUSED, gint count,
+                                   const gchar *hint G_GNUC_UNUSED, GAsyncQueue *gate)
+{
+    g_assert_cmpint(count, ==, 1);
+    g_assert_true(geezer_application_connecting(app));
+    /* Address only this application's connection, never another player's name. */
+    GDBusConnection *bus = g_application_get_dbus_connection(G_APPLICATION(app));
+    GAsyncResult *result = NULL;
+    g_dbus_connection_call(bus, g_dbus_connection_get_unique_name(bus), GEEZER_MPRIS_PATH,
+        "org.mpris.MediaPlayer2.Player", "OpenUri", g_variant_new("(s)", "https://example.invalid/track/99"),
+        G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, startup_link_reply, &result);
+    while (!result) g_main_context_iteration(NULL, TRUE);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, result, &error);
+    g_object_unref(result);
+    g_assert_true(geezer_application_connecting(app));
+    g_async_queue_push(gate, GINT_TO_POINTER(1));
+    GeezerController *controller = geezer_application_test_controller(app);
+    while (!geezer_controller_current(controller)) g_main_context_iteration(NULL, TRUE);
+    g_assert_cmpstr(geezer_controller_current(controller)->source_track_id, ==, "123456");
+    g_assert_null(reply);
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+    while (geezer_controller_position(controller) <= 0) g_main_context_iteration(NULL, TRUE);
+    g_action_group_activate_action(G_ACTION_GROUP(app), "quit", NULL);
+}
+
+static void test_startup_link(void)
+{
+    if (!require_gui_display()) return;
+    if (!g_test_subprocess()) { trap_gui_fixture(); return; }
+    g_autofree gchar *arl = g_strnfill(64, 'a');
+    GeezerConfig config = {.arl=arl, .quality="MP3_128", .disable_listening_history=TRUE};
+    g_assert_true(geezer_profile_save(&(GeezerProfile){.id="42"}, &config, FALSE, NULL));
+    g_assert_true(geezer_config_select("42", NULL));
+    GeezerSession *previous = geezer_session_new();
+    previous->account_id = g_strdup("42");
+    GeezerSessionItem *item = g_new0(GeezerSessionItem, 1);
+    item->id = g_strdup("123457");
+    item->serial = 7;
+    g_ptr_array_add(previous->items, item);
+    previous->cursor = 0;
+    g_assert_true(geezer_session_save(previous, NULL));
+    geezer_session_free(previous);
+    g_autoptr(GAsyncQueue) gate = g_async_queue_new();
+    g_autoptr(GeezerApplication) app = new_window_fixture();
+    g_signal_connect_after(app, "startup", G_CALLBACK(install_startup_link_transport), gate);
+    g_signal_connect_after(app, "open", G_CALLBACK(interrupt_startup_link), gate);
+    char *args[] = {"geezer-startup-link", FIXTURE_LINK, NULL};
+    g_assert_cmpint(g_application_run(G_APPLICATION(app), 2, args), ==, 0);
+    g_assert_true(g_atomic_int_get(&startup_auth_held));
+}
+
 typedef enum { SESSION_EMPTY, SESSION_OFFLINE, SESSION_SAVE, SESSION_INTERRUPTED, SESSION_INVALID_OPEN,
-               SESSION_RESTORE, SESSION_OPEN, SESSION_CLOSE } SessionPhase;
+               SESSION_RESTORE, SESSION_SHUFFLE, SESSION_OPEN, SESSION_CLOSE } SessionPhase;
 static const gchar *const session_launches[] = {
     [SESSION_EMPTY] = "/gui/subprocess/session-empty",
     [SESSION_OFFLINE] = "/gui/subprocess/session-offline-layout",
@@ -14886,6 +15127,7 @@ static const gchar *const session_launches[] = {
     [SESSION_INTERRUPTED] = "/gui/subprocess/session-interrupted",
     [SESSION_INVALID_OPEN] = "/gui/subprocess/session-invalid-open",
     [SESSION_RESTORE] = "/gui/subprocess/session-restore",
+    [SESSION_SHUFFLE] = "/gui/subprocess/session-shuffle",
     [SESSION_OPEN] = "/gui/subprocess/session-open",
     [SESSION_CLOSE] = "/gui/subprocess/session-close"
 };
@@ -14893,6 +15135,7 @@ static const gchar *const session_launches[] = {
 typedef struct {
     GeezerApplication *app;
     SessionPhase phase;
+    GAsyncQueue *auth;
     GeezerSessionLayout layout;
     const gchar *track_id;
     gint64 background_position;
@@ -14963,7 +15206,7 @@ static void check_session_layout(SessionRun *run, GtkWindow *window)
     GeezerSessionLayout *layout = &run->layout;
     assert_pane_preferences(run->app, (const gdouble[]){layout->navigation_width, layout->queue_width});
     assert_queue_open(run->app, window, layout->queue_open);
-    if (run->phase == SESSION_INVALID_OPEN) return;
+    if (run->phase == SESSION_INVALID_OPEN || run->phase == SESSION_SHUFFLE) return;
     if (run->phase == SESSION_OPEN) {
         if (!run->reopened) {
             GeezerPaneSizing sizing = current_pane_sizing(run->app, window);
@@ -15004,6 +15247,20 @@ static gboolean check_playback_session(gpointer data)
     GtkWindow *window = gtk_application_get_active_window(app);
     if (!window) return G_SOURCE_CONTINUE;
     GeezerQueueItem *item = geezer_controller_current(controller);
+    if (run->phase == SESSION_SHUFFLE && !geezer_controller_shuffle(controller)) {
+        if (!g_atomic_int_get(&startup_auth_held)) return G_SOURCE_CONTINUE;
+        GtkWidget *quality = find_named(GTK_WIDGET(window), "player-quality");
+        GtkWidget *shuffle = gtk_widget_get_next_sibling(quality);
+        g_assert_cmpstr(gtk_button_get_icon_name(GTK_BUTTON(shuffle)), ==, "media-playlist-shuffle-symbolic");
+        if (!gtk_widget_get_mapped(shuffle)) return G_SOURCE_CONTINUE;
+        g_assert_true(gtk_widget_is_sensitive(shuffle));
+        g_assert_false(geezer_controller_authenticated(controller));
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(shuffle), TRUE);
+        g_assert_true(geezer_controller_shuffle(controller));
+        g_async_queue_push(run->auth, GINT_TO_POINTER(1));
+        return G_SOURCE_CONTINUE;
+    }
+    if (run->phase == SESSION_SHUFFLE && geezer_controller_authenticated(controller)) g_assert_nonnull(item);
     if (run->phase == SESSION_INTERRUPTED) {
         if (!geezer_controller_authenticated(controller)) return G_SOURCE_CONTINUE;
         g_assert_null(item); /* Open won over restore, but never committed a replacement. */
@@ -15013,7 +15270,7 @@ static gboolean check_playback_session(gpointer data)
     }
     if (!item) return G_SOURCE_CONTINUE; /* Plain activation restores asynchronously. */
     /* The shared window read can finish after the account queue or explicit Open. */
-    gboolean restoring = run->phase == SESSION_RESTORE || run->phase == SESSION_INVALID_OPEN;
+    gboolean restoring = run->phase == SESSION_RESTORE || run->phase == SESSION_INVALID_OPEN || run->phase == SESSION_SHUFFLE;
     GeezerPlayer *player = geezer_controller_player(controller);
     if (!run->reopened && !run->paused &&
         (fabs(geezer_player_get_volume(player) - run->layout.volume) > 0.0001 ||
@@ -15104,7 +15361,7 @@ static void run_session_launch(gconstpointer data)
         g_assert_cmpfloat(run.layout.queue_width, ==, 0);
         g_assert_cmpfloat(run.layout.volume, ==, 1.0);
         g_autoptr(GError) error = NULL;
-        g_assert_null(geezer_session_load("42", &error));
+        g_assert_null(geezer_session_load("42", FALSE, &error));
         g_assert_no_error(error);
         return;
     }
@@ -15140,7 +15397,11 @@ static void run_session_launch(gconstpointer data)
     }
     run.track_id = run.phase == SESSION_OPEN ? "123457" : "123456";
     run.app = new_window_fixture();
-    g_signal_connect(run.app, "action-added::play-pause", G_CALLBACK(install_session_transport), &run);
+    g_autoptr(GAsyncQueue) auth = NULL;
+    if (run.phase == SESSION_SHUFFLE) {
+        run.auth = auth = g_async_queue_new();
+        g_signal_connect_after(run.app, "startup", G_CALLBACK(install_startup_link_transport), auth);
+    } else g_signal_connect(run.app, "action-added::play-pause", G_CALLBACK(install_session_transport), &run);
     /* A native command-line path must neither play nor suppress the valid
      * account-bound bookmark. Plain activation is checked on the next launch. */
     g_autofree gchar *local = NULL;
@@ -15174,6 +15435,10 @@ static void run_session_launch(gconstpointer data)
     g_assert_cmpstr(current->title, ==, run.phase == SESSION_OPEN ? "Explicit song" : "Fixture song");
     g_assert_true(saved->resumable);
     g_assert_cmpint(saved->position_us, >=, G_USEC_PER_SEC);
+    if (run.phase == SESSION_SHUFFLE) {
+        g_assert_true(saved->shuffle);
+        g_assert_cmpint(saved->position_us, ==, 7250000);
+    }
     geezer_session_free(saved);
     g_object_unref(run.app);
 }
@@ -16110,6 +16375,11 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/offline-accounts", test_offline_accounts);
     g_test_add_data_func("/gui/account-removal/active", "42", test_account_removal_rollback);
     g_test_add_data_func("/gui/account-removal/inactive", "43", test_account_removal_rollback);
+    g_test_add_data_func("/gui/account-removal/quit-failure", GINT_TO_POINTER(REMOVE_FAIL), test_quit_during_removal);
+    g_test_add_data_func("/gui/account-removal/quit-success", GINT_TO_POINTER(REMOVE_OK), test_quit_during_removal);
+    g_test_add_data_func("/gui/account-removal/quit-conflict", GINT_TO_POINTER(REMOVE_CONFLICT), test_quit_during_removal);
+    g_test_add_data_func("/gui/account-removal/quit-absent-failure", GINT_TO_POINTER(REMOVE_ABSENT_FAIL), test_quit_during_removal);
+    g_test_add_data_func("/gui/account-removal/quit-absent-conflict", GINT_TO_POINTER(REMOVE_ABSENT_CONFLICT), test_quit_during_removal);
     g_test_add_func("/gui/preferences/reopen-pending", test_pending_preference);
     g_test_add_func("/gui/preferences/background-stop", test_background_preferences);
     g_test_add_func("/gui/background-notice", test_background_notice);
@@ -16138,6 +16408,9 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/release-artwork-viewport", test_release_artwork_viewport);
     g_test_add_data_func("/gui/window-quit/open", GINT_TO_POINTER(FALSE), test_window_quit);
     g_test_add_data_func("/gui/window-quit/account", GINT_TO_POINTER(TRUE), test_window_quit);
+    g_test_add_data_func("/gui/window-read-failure/untouched", GINT_TO_POINTER(FALSE), test_window_read_failure);
+    g_test_add_data_func("/gui/window-read-failure/edit", GINT_TO_POINTER(TRUE), test_window_read_failure);
+    g_test_add_func("/gui/startup-link", test_startup_link);
     g_test_add_func("/gui/playback-session", test_playback_session);
     for (guint i = 0; i < G_N_ELEMENTS(session_launches); ++i)
         g_test_add_data_func(session_launches[i], GUINT_TO_POINTER(i), run_session_launch);

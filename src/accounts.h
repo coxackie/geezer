@@ -13,4 +13,10 @@ typedef enum {
 GTask *geezer_account_change(GeezerController *controller, GPtrArray *profiles,
                              GeezerAccountAction action, const gchar *id, const gchar *arl);
 
+
+#ifdef GEEZER_TESTING
+/* Set before admitting removal in an isolated fixture. Runs on the commit worker. */
+void geezer_account_test_set_remove_profile(gboolean (*remove_profile)(const gchar *, GError **));
+#endif
+
 #endif

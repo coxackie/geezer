@@ -48,6 +48,7 @@ struct _GeezerController {
     /* A delayed disk read may restore only a pristine controller. A restored
      * offset belongs to one occurrence, not to a row number or a track ID. */
     gboolean restore_blocked, session_committed, activating;
+    gboolean shuffle_edited, repeat_edited; /* Mode edits do not replace a pending queue. */
     guint session_mutating;
     guint64 loaded_serial, loaded_generation; /* Queue row and listen at load or native promotion. */
     guint64 resume_serial;
@@ -1422,9 +1423,14 @@ static gboolean current_job(GeezerController *self, const Job *job)
     return FALSE;
 }
 
-static void shuffle_future(GeezerController *self)
+static void order_future(GeezerController *self)
 {
     guint first = self->cursor < self->queue->len ? self->cursor + 1 : 0;
+    if (self->queue->len <= first + 1) return;
+    if (!self->shuffled) {
+        qsort(self->queue->pdata + first, self->queue->len - first, sizeof(gpointer), by_serial);
+        return;
+    }
     for (guint i = self->queue->len; i > first + 1; --i) {
         guint j = (guint)g_random_int_range((gint)first, (gint)i);
         gpointer tmp = self->queue->pdata[i - 1];
@@ -1702,7 +1708,7 @@ static void finish_refill(GeezerController *self, Job *job, gboolean ok)
             for (guint i = 0; i < count; ++i)
                 ((GeezerQueueItem *)job->items->pdata[i])->serial = ++self->serial;
             g_ptr_array_extend_and_steal(self->queue, g_steal_pointer(&job->items));
-            if (self->shuffled) shuffle_future(self);
+            if (self->shuffled) order_future(self);
             ++self->queue_revision;
             select_index(self, first, TRUE, self->paused);
             return;
@@ -2499,7 +2505,7 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
             ((GeezerQueueItem *)self->queue->pdata[i])->serial = ++self->serial;
         g_set_str(&self->flow_path, geezer_flow_path_valid(job->path) ? job->path : NULL);
         self->cursor = job->selected_index;
-        if (self->shuffled) shuffle_future(self);
+        if (self->shuffled) order_future(self);
         select_index(self, self->cursor, intent != GEEZER_PLAYER_STOPPED, intent == GEEZER_PLAYER_PAUSED);
         break;
     }
@@ -3375,7 +3381,7 @@ static gboolean snapshot_text(gchar **out, const gchar *text, gsize limit, gsize
 
 gboolean geezer_controller_has_session(GeezerController *s)
 {
-    return s->session_committed || s->shuffled || s->repeat != GEEZER_REPEAT_NONE;
+    return s->session_committed;
 }
 
 GeezerSession *geezer_controller_snapshot(GeezerController *s)
@@ -3472,6 +3478,9 @@ gboolean geezer_controller_restore_session(GeezerController *s, const GeezerSess
         s->serial = s->queue->len;
     }
     s->cursor = session->cursor;
+    if (!s->shuffle_edited) s->shuffled = session->shuffle;
+    else if (s->shuffled != session->shuffle) order_future(s);
+    if (!s->repeat_edited) s->repeat = session->repeat;
     if (session->resumable && s->cursor != G_MAXUINT) {
         s->resume_serial = geezer_controller_current(s)->serial;
         s->resume_position = session->position_us;
@@ -3481,8 +3490,6 @@ gboolean geezer_controller_restore_session(GeezerController *s, const GeezerSess
             resolve_current(s, geezer_controller_current(s), FALSE);
         }
     }
-    s->shuffled = session->shuffle;
-    s->repeat = session->repeat;
     if (session->flow) s->flow_path = g_strdup(session->flow_path ? session->flow_path : "/flow");
     ++s->queue_revision;
     changed(s);
@@ -3560,6 +3567,7 @@ static void install_account(GeezerController *self, const GeezerConfig *config, 
         self->active = FALSE;
         stop_playback(self, TRUE);
         self->restore_blocked = self->session_committed = FALSE;
+        self->shuffle_edited = self->repeat_edited = FALSE;
         self->resume_position = 0;
         g_clear_pointer(&self->flow_path, g_free);
         self->shuffled = self->tail_suppressed = FALSE;
@@ -4095,9 +4103,9 @@ void geezer_controller_play_listing(GeezerController *self, guint position)
     replace_collection(self, job, TRUE, FALSE);
 }
 
-gboolean geezer_controller_open_uri(GeezerController *self, const gchar *uri)
+gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri)
 {
-    if (self->shutting_down || self->session_mutating) return FALSE;
+    if (self->shutting_down || self->session_mutating) return NULL;
     g_autofree gchar *path = geezer_controller_collection_path(uri ? uri : "");
     path[strcspn(path, "?#")] = '\0'; /* Shorthand paths may carry the same suffixes as public links. */
     gchar *id = (g_str_has_prefix(path, "/track/") || g_str_has_prefix(path, "/album/")) ? path + 7 :
@@ -4105,9 +4113,16 @@ gboolean geezer_controller_open_uri(GeezerController *self, const gchar *uri)
     gsize digits = id ? strspn(id, "0123456789") : 0;
     if (!digits || digits > 32 || strspn(id, "0") == digits || (id[digits] && strcmp(id + digits, "/"))) {
         report(self, "Open a Deezer track, album, or playlist link.");
-        return FALSE;
+        return NULL;
     }
     id[digits] = '\0';
+    return g_steal_pointer(&path);
+}
+
+gboolean geezer_controller_open_uri(GeezerController *self, const gchar *uri)
+{
+    g_autofree gchar *path = geezer_controller_parse_open_uri(self, uri);
+    if (!path) return FALSE;
     geezer_controller_play_path(self, path, FALSE);
     return TRUE;
 }
@@ -4567,7 +4582,7 @@ void geezer_controller_set_repeat(GeezerController *s, GeezerRepeat r)
     if (!s->session_mutating && r >= GEEZER_REPEAT_NONE && r <= GEEZER_REPEAT_ALL && r != s->repeat) {
         if (s->next_token && s->next_serial != successor_serial(s, r))
             invalidate_preparation(s);
-        s->restore_blocked = TRUE;
+        s->repeat_edited = TRUE;
         s->repeat = r;
         if (s->refilling) {
             cancel_collections(s);
@@ -4589,15 +4604,10 @@ void geezer_controller_set_shuffle(GeezerController *s, gboolean enabled)
     if (s->next_token && s->repeat != GEEZER_REPEAT_TRACK)
         invalidate_preparation(s);
     invalidate_undo(s);
-    s->restore_blocked = TRUE;
+    s->shuffle_edited = TRUE;
     s->shuffled = enabled;
     s->queue_revision++;
-    if (enabled) shuffle_future(s);
-    else {
-        guint first = s->cursor < s->queue->len ? s->cursor + 1 : 0;
-        if (s->queue->len > first)
-            qsort(s->queue->pdata + first, s->queue->len - first, sizeof(gpointer), by_serial);
-    }
+    order_future(s);
     changed(s);
 }
 

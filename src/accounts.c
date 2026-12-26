@@ -16,6 +16,7 @@ typedef struct {
     guint limits;
     gboolean activate, renewal, resume, held, large_queue;
     GeezerSession *incoming, *outgoing;
+    GeezerSessionRollback rollback;
 } Change;
 
 static void change_free(gpointer data)
@@ -81,17 +82,29 @@ static void verify(GTask *stage, gpointer source G_GNUC_UNUSED, gpointer data, G
         geezer_config_clear(&saved);
     }
     if (!error && change->activate && !change->renewal)
-        change->incoming = geezer_session_load(candidate->active_id, &error);
+        change->incoming = geezer_session_load(candidate->active_id, TRUE, &error);
     if (error) g_task_return_error(stage, error);
     else g_task_return_boolean(stage, TRUE);
 }
+
+#ifdef GEEZER_TESTING
+static gboolean (*test_remove_profile)(const gchar *, GError **);
+
+void geezer_account_test_set_remove_profile(gboolean (*remove_profile)(const gchar *, GError **))
+{ test_remove_profile = remove_profile; }
+#endif
 
 static gboolean persist(Change *change, GError **error)
 {
     gchar *id = change->candidate.active_id;
     if (change->action == GEEZER_ACCOUNT_REMOVE) {
         if (change->activate && !geezer_config_select(NULL, error)) return FALSE;
-        if (geezer_session_remove(id, geezer_profile_remove, error)) return TRUE;
+        gboolean (*remove_profile)(const gchar *, GError **) = geezer_profile_remove;
+#ifdef GEEZER_TESTING
+        if (test_remove_profile) remove_profile = test_remove_profile;
+#endif
+        if (geezer_session_remove(id, remove_profile, &change->rollback, error)) return TRUE;
+        if (change->rollback == GEEZER_SESSION_ROLLBACK_FAILED) g_clear_pointer(&change->outgoing, geezer_session_free);
         if (change->activate) geezer_config_select(id, NULL);
         return FALSE;
     }
@@ -118,9 +131,22 @@ static void save(GTask *stage, gpointer source G_GNUC_UNUSED, gpointer data, GCa
     gboolean ok = persist(change, &error);
     change->large_queue = (change->incoming && change->incoming->items->len >= 1000) ||
                           (change->outgoing && change->outgoing->items->len >= 1000);
-    g_clear_pointer(&change->outgoing, geezer_session_free);
+    if (ok || change->action != GEEZER_ACCOUNT_REMOVE)
+        g_clear_pointer(&change->outgoing, geezer_session_free);
     if (ok) g_task_return_boolean(stage, TRUE);
     else g_task_return_error(stage, error);
+}
+
+/* Quit cancels the outer task, not the disk commit. Keep the task pending
+ * through the exit save so it shares the application's existing deadline. */
+static void save_on_exit(GTask *task, gpointer source G_GNUC_UNUSED, gpointer data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    Change *change = data;
+    g_autoptr(GError) error = NULL;
+    gboolean ok = change->rollback == GEEZER_SESSION_ABSENT ?
+        geezer_session_save_if_absent(change->outgoing, &error) : geezer_session_save(change->outgoing, &error);
+    if (!ok) g_message("Geezer could not save playback: %s", error->message);
+    g_task_return_error_if_cancelled(task);
 }
 
 static void saved(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
@@ -131,6 +157,13 @@ static void saved(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer 
     GError *error = NULL;
     if (change->held) geezer_controller_hold_session(controller, FALSE);
     if (!g_task_propagate_boolean(G_TASK(result), &error)) {
+        /* Decide on delivery: Quit may have arrived after the worker finished.
+         * Never infer removal failure from cancellation of the outer task. */
+        if (change->outgoing && g_cancellable_is_cancelled(g_task_get_cancellable(task))) {
+            g_error_free(error);
+            g_task_run_in_thread(task, save_on_exit);
+            return;
+        }
         if (change->resume && geezer_controller_state(controller) == GEEZER_PLAYER_PAUSED)
             geezer_controller_play(controller);
         g_task_return_error(task, error);
@@ -184,9 +217,12 @@ static void commit(GTask *task)
         if (!change->renewal && geezer_controller_authenticated(controller)) {
             change->resume = geezer_controller_state(controller) == GEEZER_PLAYER_PLAYING;
             if (change->resume) geezer_controller_pause(controller);
-            gboolean capture = change->action != GEEZER_ACCOUNT_REMOVE && geezer_controller_has_session(controller);
+            /* Removal needs a snapshot only if it fails during Quit. Capture
+             * before the hold, but never require a valid queue to remove it. */
+            gboolean capture = geezer_controller_has_session(controller);
             if (capture) change->outgoing = geezer_controller_snapshot(controller);
-            if (!geezer_controller_can_switch(controller) || (capture && !change->outgoing)) {
+            if (!geezer_controller_can_switch(controller) ||
+                (capture && !change->outgoing && change->action != GEEZER_ACCOUNT_REMOVE)) {
                 if (change->resume) geezer_controller_play(controller);
                 g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Could not capture the current queue. Try again.");
                 return;

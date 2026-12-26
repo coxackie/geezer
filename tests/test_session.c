@@ -48,7 +48,7 @@ static void save_ok(const GeezerSession *s)
 static GeezerSession *load_ok(const gchar *id)
 {
     GError *error = NULL;
-    GeezerSession *s = geezer_session_load(id, &error);
+    GeezerSession *s = geezer_session_load(id, FALSE, &error);
     g_assert_no_error(error);
     g_assert_nonnull(s);
     g_assert_cmpstr(s->account_id, ==, id);
@@ -66,14 +66,14 @@ static void reject_save(const GeezerSession *s)
 static void reject_load(const gchar *id)
 {
     g_autoptr(GError) error = NULL;
-    g_assert_null(geezer_session_load(id, &error));
+    g_assert_null(geezer_session_load(id, FALSE, &error));
     g_assert_nonnull(error);
     g_assert_null(strstr(error->message, "CANARY"));
 }
 
 static gboolean remove_profile(const gchar *id, GError **error)
 {
-    g_assert_null(geezer_session_load(id, error));
+    g_assert_null(geezer_session_load(id, FALSE, error));
     g_assert_no_error(*error);
     return TRUE;
 }
@@ -81,7 +81,7 @@ static gboolean remove_profile(const gchar *id, GError **error)
 static void reject_remove(const gchar *id)
 {
     g_autoptr(GError) error = NULL;
-    g_assert_false(geezer_session_remove(id, remove_profile, &error));
+    g_assert_false(geezer_session_remove(id, remove_profile, NULL, &error));
     g_assert_nonnull(error);
     g_assert_null(strstr(error->message, "CANARY"));
 }
@@ -142,13 +142,16 @@ static void locations(Fixture *f, gconstpointer unused)
 {
     (void)unused;
     g_autoptr(GError) error = NULL;
-    g_autoptr(GeezerSession) s = geezer_session_new();
-    s->account_id = g_strdup("12");
     GeezerSessionLayout defaults = { .volume = 1 }, layout = {240.25, 320.625, TRUE, 0, FALSE};
     g_unsetenv("HOME"); /* A valid XDG base is sufficient on its own. */
-    g_assert_null(geezer_session_load("12", &error));
+    g_assert_null(geezer_session_load("12", FALSE, &error));
     g_assert_no_error(error);
-    g_assert_true(geezer_session_remove("12", remove_profile, &error));
+    g_autoptr(GeezerSession) s = geezer_session_load("12", TRUE, &error);
+    g_assert_no_error(error);
+    g_assert_true(geezer_session_valid(s));
+    g_assert_cmpstr(s->account_id, ==, "12");
+    g_assert_cmpuint(s->items->len, ==, 0);
+    g_assert_true(geezer_session_remove("12", remove_profile, NULL, &error));
     g_assert_no_error(error);
     assert_window(defaults);
     g_assert_false(g_file_test(f->state, G_FILE_TEST_EXISTS));
@@ -156,7 +159,7 @@ static void locations(Fixture *f, gconstpointer unused)
     g_assert_true(g_file_test(f->path, G_FILE_TEST_IS_REGULAR));
     g_setenv("XDG_STATE_HOME", "relative", TRUE);
     g_setenv("HOME", f->home, TRUE);
-    g_assert_null(geezer_session_load("12", &error));
+    g_assert_null(geezer_session_load("12", FALSE, &error));
     g_assert_no_error(error);
 
     save_window(&layout);
@@ -213,7 +216,7 @@ static void isolation(Fixture *f, gconstpointer unused)
     GeezerSessionLayout layout = {240, 300, TRUE, 0.75, TRUE};
     save_window(&layout);
     save_ok(a);
-    g_assert_null(geezer_session_load(b->account_id, &error));
+    g_assert_null(geezer_session_load(b->account_id, FALSE, &error));
     g_assert_no_error(error);
     save_ok(b);
     g_autofree gchar *other = g_build_filename(f->dir, "12345678901234567890123456789012.json", NULL);
@@ -243,19 +246,19 @@ static void isolation(Fixture *f, gconstpointer unused)
     /* A misplaced file must not restore even an empty queue under another ID. */
     g_assert_true(g_file_set_contents(f->path, empty, -1, NULL));
     reject_load(a->account_id);
-    g_assert_true(geezer_session_remove(a->account_id, remove_profile, &error));
+    g_assert_true(geezer_session_remove(a->account_id, remove_profile, NULL, &error));
     g_assert_no_error(error);
     g_assert_false(g_file_test(f->path, G_FILE_TEST_EXISTS));
-    g_assert_true(geezer_session_remove(a->account_id, remove_profile, &error));
+    g_assert_true(geezer_session_remove(a->account_id, remove_profile, NULL, &error));
     g_assert_no_error(error);
-    g_assert_null(geezer_session_load(a->account_id, &error));
+    g_assert_null(geezer_session_load(a->account_id, FALSE, &error));
     g_assert_no_error(error);
     g_autoptr(GeezerSession) second = load_ok(b->account_id);
     g_assert_cmpuint(second->items->len, ==, 1);
     g_assert_cmpstr(((GeezerSessionItem *)second->items->pdata[0])->id, ==, "30");
     g_assert_false(second->flow); g_assert_true(second->shuffle);
     g_assert_cmpuint(second->repeat, ==, 2);
-    g_assert_true(geezer_session_remove(b->account_id, remove_profile, &error));
+    g_assert_true(geezer_session_remove(b->account_id, remove_profile, NULL, &error));
     g_assert_no_error(error);
     g_assert_false(g_file_test(other, G_FILE_TEST_EXISTS));
     assert_window(layout);
@@ -264,7 +267,7 @@ static void isolation(Fixture *f, gconstpointer unused)
 static gboolean fail_profile_removal(const gchar *id, GError **error)
 {
     g_assert_cmpstr(id, ==, "12");
-    g_assert_null(geezer_session_load(id, error));
+    g_assert_null(geezer_session_load(id, FALSE, error));
     g_assert_no_error(*error);
     g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_ACCES, "Synthetic profile failure");
     return FALSE;
@@ -277,14 +280,19 @@ static void removal_rollback(Fixture *f, gconstpointer unused)
     g_assert_cmpint(g_mkdir_with_parents(f->dir, 0700), ==, 0);
     g_assert_true(g_file_set_contents(f->path, bytes, sizeof bytes, NULL));
     g_autoptr(GError) error = NULL;
-    g_assert_false(geezer_session_remove("12", fail_profile_removal, &error));
+    g_assert_null(geezer_session_load("12", TRUE, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    GeezerSessionRollback rollback = GEEZER_SESSION_ROLLBACK_FAILED;
+    g_assert_false(geezer_session_remove("12", fail_profile_removal, &rollback, &error));
+    g_assert_cmpint(rollback, ==, GEEZER_SESSION_UNCHANGED);
     g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES);
     g_clear_error(&error);
     g_autofree gchar *restored = NULL;
     gsize length;
     g_assert_true(g_file_get_contents(f->path, &restored, &length, NULL));
     g_assert_cmpmem(restored, length, bytes, sizeof bytes);
-    g_assert_true(geezer_session_remove("12", remove_profile, &error));
+    g_assert_true(geezer_session_remove("12", remove_profile, NULL, &error));
     g_assert_no_error(error);
     g_autoptr(GDir) dir = g_dir_open(f->dir, 0, NULL);
     g_assert_nonnull(dir);

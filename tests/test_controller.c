@@ -10551,6 +10551,58 @@ static void test_open_rejection(void)
     fixture_clear(&f);
 }
 
+static void test_session_modes(gconstpointer data)
+{
+    gboolean reset = GPOINTER_TO_INT(data);
+    Fixture f;
+    fixture_init(&f, reset);
+    GeezerController *c = f.controller;
+    guint gate = 0;
+    if (!reset) {
+        gate = gate_add(&f, "auth:0");
+        geezer_controller_authenticate(c);
+        WAIT_UNTIL(gate_entered(&f, gate));
+    }
+    geezer_controller_set_shuffle(c, TRUE);
+    geezer_controller_set_repeat(c, GEEZER_REPEAT_TRACK);
+    if (reset) {
+        geezer_controller_set_shuffle(c, FALSE);
+        geezer_controller_set_repeat(c, GEEZER_REPEAT_NONE);
+    } else {
+        gate_release(&f, gate);
+        WAIT_UNTIL(geezer_controller_authenticated(c));
+    }
+    g_assert_false(geezer_controller_has_session(c)); /* The queue is still unknown. */
+    GeezerSession *saved = geezer_session_new();
+    saved->account_id = g_strdup("42");
+    saved->shuffle = reset;
+    saved->repeat = GEEZER_REPEAT_ALL;
+    saved->cursor = 1;
+    saved->resumable = TRUE;
+    saved->position_us = 3250000;
+    const guint64 serials[] = {9, 3, 8, 5};
+    for (guint i = 0; i < G_N_ELEMENTS(serials); ++i) {
+        GeezerSessionItem *item = g_new0(GeezerSessionItem, 1);
+        item->serial = serials[i];
+        item->id = g_strdup("17");
+        item->duration_us = 8 * G_USEC_PER_SEC;
+        g_ptr_array_add(saved->items, item);
+    }
+    g_assert_true(geezer_controller_restore_session(c, saved));
+    g_assert_true(geezer_controller_has_session(c));
+    g_assert_cmpint(geezer_controller_state(c), ==, GEEZER_PLAYER_PAUSED);
+    g_assert_cmpint(geezer_controller_shuffle(c), ==, !reset);
+    g_assert_cmpint(geezer_controller_repeat(c), ==, reset ? GEEZER_REPEAT_NONE : GEEZER_REPEAT_TRACK);
+    assert_session_clock(c, 4, 1, TRUE, saved->position_us);
+    g_assert_cmpuint(queue_item(c, 0)->serial, ==, 9);
+    g_assert_cmpuint(geezer_controller_current(c)->serial, ==, 3);
+    if (!reset) geezer_controller_set_shuffle(c, FALSE);
+    g_assert_cmpuint(queue_item(c, 2)->serial, ==, 5);
+    g_assert_cmpuint(queue_item(c, 3)->serial, ==, 8);
+    geezer_session_free(saved);
+    fixture_clear(&f);
+}
+
 static void test_session_open_during_auth(void)
 {
     Fixture f;
@@ -10909,6 +10961,8 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/session/stop-pending-play", test_session_stop_pending_play);
     g_test_add_func("/controller/session/invalidation", test_session_invalidation);
     g_test_add_func("/controller/session/pending-edits", test_session_pending_edits);
+    g_test_add_data_func("/controller/session/modes-during-auth", NULL, test_session_modes);
+    g_test_add_data_func("/controller/session/modes-before-restore", GINT_TO_POINTER(TRUE), test_session_modes);
     g_test_add_func("/controller/session/open-during-auth", test_session_open_during_auth);
     g_test_add_func("/controller/session/empty-save", test_session_empty_save);
     g_test_add_func("/controller/session/text-limits", test_session_text_limits);

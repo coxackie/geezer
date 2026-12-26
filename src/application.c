@@ -189,7 +189,7 @@ struct _GeezerApplication {
     GtkWidget *lyrics_pane;
     gboolean lyrics_open;
     GeezerSessionLayout layout; /* User intent in sp, never the constrained allocation. */
-    guint layout_fields; /* Edited fields win over startup state; all fields are known after the read. */
+    guint layout_fields; /* Edited fields win; only a successful read makes all fields known. */
     gdouble navigation_width_before_drag, queue_width_before_drag;
     gboolean updating_pane_widths;
     GtkStack *queue_stack;
@@ -6851,6 +6851,7 @@ typedef struct {
     GeezerConfig selected;
     GPtrArray *profiles;
     GeezerSessionLayout layout;
+    gboolean layout_loaded;
     GeezerSession *queue;
 } Startup;
 
@@ -6869,13 +6870,14 @@ static void read_playback(GTask *task, gpointer source, gpointer data, GCancella
     Startup *start = data;
     const gchar *id = start->selected.active_id;
     GError *error = NULL;
-    if (!geezer_window_load(&start->layout, &error)) {
+    start->layout_loaded = geezer_window_load(&start->layout, &error);
+    if (!start->layout_loaded) {
         g_message("Geezer could not restore the window: %s", error->message);
         g_clear_error(&error);
     }
     start->profiles = geezer_profiles_load(&error);
     if (start->profiles && *id && geezer_profile_load(id, &start->selected, &error))
-        start->queue = geezer_session_load(id, &error);
+        start->queue = geezer_session_load(id, TRUE, &error);
     if (error) g_task_return_error(task, error);
     else g_task_return_boolean(task, TRUE);
 }
@@ -6896,9 +6898,11 @@ static void playback_read(GTask *task, GParamSpec *spec, GeezerApplication *self
     Startup *start = g_task_get_task_data(task);
     g_autoptr(GError) error = NULL;
     if (!g_task_propagate_boolean(task, &error)) show_error(NULL, error->message, self);
-    merge_layout(&self->layout, &start->layout, ~self->layout_fields);
-    if (!(self->layout_fields & LAYOUT_VOLUME)) geezer_controller_set_volume(self->controller, self->layout.volume);
-    self->layout_fields = LAYOUT_ALL;
+    if (start->layout_loaded) {
+        merge_layout(&self->layout, &start->layout, ~self->layout_fields);
+        if (!(self->layout_fields & LAYOUT_VOLUME)) geezer_controller_set_volume(self->controller, self->layout.volume);
+        self->layout_fields = LAYOUT_ALL;
+    }
     GAction *queue = g_action_map_lookup_action(G_ACTION_MAP(self), "queue");
     g_simple_action_set_state(G_SIMPLE_ACTION(queue), g_variant_new_boolean(self->layout.queue_open));
     if (self->queue_split && !self->lyrics_open) adw_overlay_split_view_set_show_sidebar(self->queue_split, self->layout.queue_open);
@@ -6927,9 +6931,9 @@ static gpointer write_playback(gpointer data)
         g_message("Geezer could not save playback: %s", error->message);
         g_clear_error(&error);
     }
-    /* Early Quit must retain fields not yet read or edited. */
+    /* Early Quit or a failed startup read leaves untouched fields unknown. */
     GeezerSessionLayout layout;
-    if (write->layout_fields == LAYOUT_ALL || geezer_window_load(&layout, &error)) {
+    if (write->layout_fields && (write->layout_fields == LAYOUT_ALL || geezer_window_load(&layout, &error))) {
         merge_layout(&layout, &write->layout, write->layout_fields);
         geezer_window_save(&layout, &error);
     }
@@ -6946,10 +6950,12 @@ static gpointer write_playback(gpointer data)
 
 static void save_playback(GeezerApplication *self)
 {
-    if (!self->controller || !self->layout_fields) return;
-    SessionWrite *write = g_new(SessionWrite, 1);
-    write->snapshot = !self->connecting && geezer_controller_has_session(self->controller) ?
+    if (!self->controller) return;
+    GeezerSession *snapshot = !self->connecting && geezer_controller_has_session(self->controller) ?
         geezer_controller_snapshot(self->controller) : NULL;
+    if (!snapshot && !self->layout_fields) return;
+    SessionWrite *write = g_new(SessionWrite, 1);
+    write->snapshot = snapshot;
     write->layout = self->layout;
     write->layout.volume = geezer_player_get_volume(geezer_controller_player(self->controller));
     write->layout_fields = self->layout_fields;
@@ -7024,7 +7030,7 @@ static void account_changed(GeezerController *controller, GeezerApplication *sel
     refresh_account_window(self);
     if (self->connecting) {
         self->connecting = FALSE;
-        if (connected && self->pending_open) geezer_controller_open_uri(controller, self->pending_open);
+        if (connected && self->pending_open) geezer_controller_play_path(controller, self->pending_open, FALSE);
         if (connected && self->pending_session) geezer_controller_restore_session(controller, self->pending_session);
         g_clear_pointer(&self->pending_open, g_free);
         g_clear_pointer(&self->pending_session, geezer_session_free);
@@ -7381,10 +7387,12 @@ static void mpris_seek(gpointer data, gint64 position, gboolean past_end)
 }
 static gboolean open_link(GeezerApplication *self, const gchar *uri)
 {
+    if (!self->connecting) return geezer_controller_open_uri(self->controller, uri);
+    g_autofree gchar *path = geezer_controller_parse_open_uri(self->controller, uri);
+    if (!path) return FALSE;
     g_clear_pointer(&self->pending_open, g_free);
-    if (!self->connecting || geezer_controller_authenticated(self->controller))
-        return geezer_controller_open_uri(self->controller, uri);
-    self->pending_open = g_strdup(uri);
+    if (geezer_controller_authenticated(self->controller)) geezer_controller_play_path(self->controller, path, FALSE);
+    else self->pending_open = g_steal_pointer(&path);
     return TRUE;
 }
 static gboolean mpris_open(gpointer data, const gchar *uri, GError **error)

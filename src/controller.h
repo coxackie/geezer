@@ -276,6 +276,9 @@ gboolean geezer_controller_queue_listing_tracked(GeezerController *self,
  * The current occurrence resumes without replacing its queue or resolving
  * its media again. */
 void geezer_controller_play_listing(GeezerController *self, guint position);
+/* Validate as for open_uri without playing. Returns an owned local path for
+ * deferred Open, or NULL on rejection. */
+gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri);
 /* TRUE identifies a supported Deezer track, album or playlist link/path, not
  * successful playback. Unsupported inputs emit error() without starting work,
  * changing playback or blocking a deferred restore. */
@@ -329,8 +332,8 @@ GeezerPlayerState geezer_controller_source_state(GeezerController *s);
  * listing/current/state changes, not clock ticks: duplicates need a prefix scan. */
 gboolean geezer_controller_source_position(GeezerController *s, guint *position);
 
-/* An explicit Open blocks restore immediately, but until its collection
- * commits it must not replace an unread bookmark with a pristine queue. */
+/* Only a committed queue can replace a bookmark. An explicit Open blocks
+ * restore immediately; early mode edits are applied to the restored queue. */
 gboolean geezer_controller_has_session(GeezerController *self);
 /* Owner context only. Capture before switching or prepare_shutdown. Even an
  * empty verified queue has an owner. NULL means leave the previous save untouched.
