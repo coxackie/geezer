@@ -1159,7 +1159,7 @@ static int transport(void *userdata, const char *url, const char *json,
     } else if (!strcmp(key, "mix:track")) {
         reply = radio_reply == RADIO_FAILURE ? g_strdup("{\"error\":[\"private-CANARY\"]}") : mix_page(1, denied_rows);
     } else if (!strcmp(key, "mix") || !strcmp(key, "mix:station")) {
-        reply = mix_page(batch, denied_rows);
+        reply = radio_reply == RADIO_EMPTY ? g_strdup("{\"results\":{\"data\":[]}}") : mix_page(batch, denied_rows);
     } else if (strstr(url, "method=search.music")) {
         reply = search_error ? g_strdup("{\"error\":[\"private-CANARY\"]}") :
             search_page(body, key + strlen("search:"));
@@ -9817,6 +9817,174 @@ static void test_continuation_flow(gconstpointer data)
     fixture_clear(&f);
 }
 
+static GeezerController *flow_after_profile_failure(Fixture *f)
+{
+    GeezerController *c = continuation_fixture(f);
+    geezer_controller_set_send_listening_history(c, FALSE);
+    g_mutex_lock(&f->mutex); f->expected_flow = "genre_12"; g_mutex_unlock(&f->mutex);
+    browse(f, "/flow/genre_12", FALSE);
+    geezer_controller_play_listing(c, geezer_controller_listing(c)->length - 1);
+    geezer_controller_pause(c);
+    ready(f, GEEZER_PLAYER_PAUSED);
+    g_mutex_lock(&f->mutex); f->auth_error = TRUE; g_mutex_unlock(&f->mutex);
+    geezer_controller_authenticate(c);
+    WAIT_UNTIL(f->errors == 1);
+    g_assert_null(geezer_controller_account_id(c));
+    f->errors = 0;
+    g_mutex_lock(&f->mutex); f->auth_error = FALSE; g_mutex_unlock(&f->mutex);
+    return c;
+}
+
+static void test_flow_profile_retry(gconstpointer eos)
+{
+    Fixture f;
+    GeezerController *c = flow_after_profile_failure(&f);
+    guint64 original = geezer_controller_current(c)->serial;
+    guint calls = mix_calls(&f);
+    if (eos) geezer_controller_play(c);
+    else geezer_controller_next(c);
+    WAIT_UNTIL(f.errors || geezer_controller_current(c)->serial != original);
+    ready(&f, eos ? GEEZER_PLAYER_PLAYING : GEEZER_PLAYER_PAUSED);
+    g_assert_cmpuint(mix_calls(&f), ==, calls + 1);
+    g_assert_cmpstr(geezer_controller_source_path(c), ==, "/flow/genre_12");
+    g_assert_false(geezer_controller_authenticated(c));
+    GeezerSession *saved = geezer_controller_snapshot(c);
+    g_assert_nonnull(saved);
+    g_assert_cmpstr(saved->account_id, ==, "42");
+    geezer_session_free(saved);
+    fixture_clear(&f);
+}
+
+static void test_flow_wrong_id(void)
+{
+    Fixture f;
+    GeezerController *c = flow_after_profile_failure(&f);
+    guint64 original = geezer_controller_current(c)->serial;
+    guint calls = mix_calls(&f), media = media_calls(&f);
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    geezer_controller_next(c);
+    WAIT_UNTIL(!geezer_controller_loading(c));
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_nonnull(strstr(f.last_error, "different Deezer account"));
+    g_assert_cmpuint(mix_calls(&f), ==, calls);
+    g_assert_cmpuint(media_calls(&f), ==, media);
+    g_assert_cmpuint(geezer_controller_current(c)->serial, ==, original);
+    fixture_clear(&f);
+}
+
+static GstState sink_state(GstElement *sink)
+{
+    GstState state;
+    gst_element_get_state(sink, &state, NULL, 0);
+    return state;
+}
+
+typedef enum { FLOW_PENDING_NEXT, FLOW_PENDING_EOS, FLOW_PENDING_RESOLVE } PendingFlow;
+
+static void test_flow_changed_owner(gconstpointer data)
+{
+    PendingFlow pending = GPOINTER_TO_INT(data);
+    gboolean resolving = pending == FLOW_PENDING_RESOLVE;
+    Fixture f;
+    GeezerController *c = flow_after_profile_failure(&f);
+    g_autoptr(GstElement) sink = geezer_player_test_audio_sink_ref(geezer_controller_player(c));
+    guint gate = gate_add(&f, resolving ? "media" : "mix");
+    if (pending == FLOW_PENDING_EOS) geezer_controller_play(c);
+    else geezer_controller_next(c);
+    WAIT_UNTIL(gate_entered(&f, gate));
+    guint64 serial = geezer_controller_current(c)->serial;
+    guint calls = mix_calls(&f), media = media_calls(&f);
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    geezer_controller_authenticate(c);
+    WAIT_UNTIL(geezer_controller_authenticated(c) && !read_admitted(c, GEEZER_TEST_READ_PAGE) &&
+               !geezer_controller_refreshing_favourites(c));
+    g_assert_cmpstr(geezer_controller_account_id(c), ==, "43");
+    gate_release(&f, gate);
+    WAIT_UNTIL(!read_admitted(c, resolving ? GEEZER_TEST_READ_PLAYBACK : GEEZER_TEST_READ_COLLECTION));
+    g_assert_cmpuint(geezer_controller_current(c)->serial, ==, serial);
+    g_assert_false(geezer_controller_loading(c));
+    g_assert_cmpuint(f.errors, ==, 0);
+    if (pending != FLOW_PENDING_NEXT) {
+        g_assert_false(geezer_controller_active(c));
+        WAIT_UNTIL(sink_state(sink) == GST_STATE_NULL);
+    }
+    /* Neither the old reply nor a fresh playback request may use the new listener. */
+    guint auth = authentication_calls(&f, 0);
+    if (resolving) geezer_controller_play(c);
+    else geezer_controller_next(c);
+    WAIT_UNTIL(!geezer_controller_loading(c));
+    g_assert_cmpuint(authentication_calls(&f, 0), ==, auth);
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_cmpuint(mix_calls(&f), ==, calls);
+    g_assert_cmpuint(media_calls(&f), ==, media);
+    fixture_clear(&f);
+}
+
+typedef enum { CLEAR_FLOW, CLEAR_FLOW_EMPTY, CLEAR_FLOW_DENIED, CLEAR_FLOW_EXPLICIT, CLEAR_FLOW_NEXT } ClearFlow;
+
+static void test_clear_flow_refill(gconstpointer data)
+{
+    ClearFlow action = GPOINTER_TO_INT(data);
+    gboolean explicit = action == CLEAR_FLOW_EXPLICIT || action == CLEAR_FLOW_NEXT;
+    Fixture f;
+    GeezerController *c = continuation_fixture(&f);
+    browse(&f, "/flow", FALSE);
+    guint last = geezer_controller_listing(c)->length - 1;
+    guint refill = gate_add(&f, "mix");
+    geezer_controller_play_listing(c, last);
+    ready(&f, GEEZER_PLAYER_PLAYING);
+    guint64 original = geezer_controller_current(c)->serial;
+    g_autoptr(GstElement) sink = geezer_player_test_audio_sink_ref(geezer_controller_player(c));
+    WAIT_UNTIL(sink_state(sink) == GST_STATE_PLAYING);
+    WAIT_UNTIL(gate_entered(&f, refill));
+    GeezerListeningSnapshot ended;
+    geezer_player_listening_snapshot(geezer_controller_player(c), &ended);
+    g_assert_true(ended.completed);
+    guint calls = mix_calls(&f), media = media_calls(&f);
+    guint replacement = 0;
+    if (explicit) {
+        /* Same path, but a user selection now owns the replacement. */
+        replacement = gate_add(&f, "mix");
+        if (action == CLEAR_FLOW_NEXT) geezer_controller_next(c);
+        else geezer_controller_play_path(c, "/flow", FALSE);
+        geezer_controller_pause(c);
+        WAIT_UNTIL(gate_entered(&f, replacement));
+    } else if (action == CLEAR_FLOW_EMPTY) {
+        g_mutex_lock(&f.mutex); f.radio_reply = RADIO_EMPTY; g_mutex_unlock(&f.mutex);
+    } else if (action == CLEAR_FLOW_DENIED) deny_rows(&f, G_MAXUINT);
+    g_assert_true(geezer_controller_can_clear_upcoming(c));
+    geezer_controller_clear_upcoming(c);
+    g_assert_cmpint(geezer_controller_loading(c), ==, explicit);
+    gate_release(&f, refill);
+    WAIT_UNTIL(read_admitted(c, GEEZER_TEST_READ_COLLECTION) == (guint)explicit);
+    g_assert_cmpuint(geezer_controller_current(c)->serial, ==, original);
+    g_assert_cmpuint(media_calls(&f), ==, media);
+    g_assert_cmpuint(f.errors, ==, 0);
+    if (explicit) {
+        g_assert_true(geezer_controller_loading(c));
+        gate_release(&f, replacement);
+        ready(&f, GEEZER_PLAYER_PAUSED);
+        g_assert_cmpuint(geezer_controller_current(c)->serial, >, original);
+        g_assert_cmpuint(mix_calls(&f), ==, calls + 1);
+    } else {
+        g_assert_false(geezer_controller_active(c));
+        g_assert_false(geezer_controller_loading(c));
+        g_assert_false(geezer_controller_can_next(c));
+        g_assert_cmpuint(mix_calls(&f), ==, calls);
+        /* EOS alone reports Stopped without releasing the native output. */
+        WAIT_UNTIL(sink_state(sink) == GST_STATE_NULL);
+        GeezerSession *saved = geezer_controller_snapshot(c);
+        g_assert_nonnull(saved);
+        g_assert_false(saved->flow);
+        geezer_session_free(saved);
+        g_assert_true(geezer_controller_can_undo(c));
+        geezer_controller_undo(c);
+        g_assert_true(geezer_controller_can_next(c));
+        g_assert_false(geezer_controller_active(c));
+    }
+    fixture_clear(&f);
+}
+
 typedef enum {
     CONT_STOP, CONT_CLEAR, CONT_DISABLE, CONT_ACCOUNT, CONT_APPEND, CONT_DENIED,
     CONT_EMPTY, CONT_FAILURE, CONT_STALE_FAILURE
@@ -11542,6 +11710,17 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/flow/choices", test_flow_choices);
     g_test_add_func("/controller/flow/without-choices", test_flow_without_choices);
     g_test_add_func("/controller/flow/refill", test_flow_refill);
+    g_test_add_data_func("/controller/flow/retry-next", NULL, test_flow_profile_retry);
+    g_test_add_data_func("/controller/flow/retry-eos", GINT_TO_POINTER(TRUE), test_flow_profile_retry);
+    g_test_add_func("/controller/flow/wrong-id", test_flow_wrong_id);
+    g_test_add_data_func("/controller/flow/changed-owner", GINT_TO_POINTER(FLOW_PENDING_NEXT), test_flow_changed_owner);
+    g_test_add_data_func("/controller/flow/changed-during-eos", GINT_TO_POINTER(FLOW_PENDING_EOS), test_flow_changed_owner);
+    g_test_add_data_func("/controller/flow/changed-during-resolve", GINT_TO_POINTER(FLOW_PENDING_RESOLVE), test_flow_changed_owner);
+    g_test_add_data_func("/controller/flow/clear-refill", GINT_TO_POINTER(CLEAR_FLOW), test_clear_flow_refill);
+    g_test_add_data_func("/controller/flow/clear-empty", GINT_TO_POINTER(CLEAR_FLOW_EMPTY), test_clear_flow_refill);
+    g_test_add_data_func("/controller/flow/clear-denied", GINT_TO_POINTER(CLEAR_FLOW_DENIED), test_clear_flow_refill);
+    g_test_add_data_func("/controller/flow/clear-explicit", GINT_TO_POINTER(CLEAR_FLOW_EXPLICIT), test_clear_flow_refill);
+    g_test_add_data_func("/controller/flow/clear-next", GINT_TO_POINTER(CLEAR_FLOW_NEXT), test_clear_flow_refill);
     g_test_add_data_func("/controller/continuation/stop", GINT_TO_POINTER(CONT_STOP), test_continuation_delayed);
     g_test_add_data_func("/controller/continuation/clear-upcoming", GINT_TO_POINTER(CONT_CLEAR), test_continuation_delayed);
     g_test_add_data_func("/controller/continuation/disable", GINT_TO_POINTER(CONT_DISABLE), test_continuation_delayed);

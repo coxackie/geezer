@@ -37,6 +37,7 @@ enum { READ_ACCOUNT, READ_PAGE, READ_SUGGEST, READ_PLAYBACK, READ_COLLECTION, RE
 /* Explicit work can defer a natural end or interrupt an already dispatched refill.
  * Only the former may start Artist Radio when the work finishes. */
 typedef enum { EOS_NONE, EOS_NATURAL, EOS_NO_REFILL } PendingEos;
+typedef enum { REPLACE_NONE, REPLACE_EXPLICIT, REPLACE_FLOW_NEXT, REPLACE_FLOW_EOS } Replacement;
 
 struct _GeezerController {
     GObject parent_instance;
@@ -109,7 +110,8 @@ struct _GeezerController {
     GeezerSearchFilter suggestion_filter;
     guint quality_limits; /* Current verified profile only, never inferred from a track. */
     gboolean authenticated, browsing, resolving, active, paused, shuffled, shutting_down;
-    gboolean collecting, replacing, suggesting;
+    gboolean collecting, suggesting;
+    Replacement replacing;
     PendingEos waiting_next;
     GeezerPlayerState replacement_state; /* Intent; the committed queue can still be playing. */
     gchar *flow_path, *undo_flow_path; /* Queue refill source, independent of any appended tracks. */
@@ -193,7 +195,7 @@ static void select_index_at(GeezerController *self, guint index, gboolean active
 static gint64 pending_position(GeezerController *self);
 static gint by_serial(gconstpointer a, gconstpointer b);
 static void replace_path(GeezerController *self, const gchar *path,
-                         gboolean active, gboolean paused);
+                         Replacement reason, gboolean active, gboolean paused);
 static void start_collect(GeezerController *self, Job *job);
 static void continue_collections(GeezerController *self, guint64 epoch);
 static void job_free(gpointer data);
@@ -397,7 +399,8 @@ static void cancel_collections(GeezerController *self)
 {
     cancel(&self->collect_cancel);
     clear_pending_read(self, &self->reads[READ_COLLECTION]);
-    self->refilling = self->collecting = self->replacing = FALSE;
+    self->refilling = self->collecting = FALSE;
+    self->replacing = REPLACE_NONE;
     self->waiting_next = EOS_NONE;
     self->pending_paths = 0;
     ++self->queue_generation;
@@ -945,7 +948,7 @@ static void advance_after_eos(GeezerController *self, PendingEos reason)
     }
     else if (self->flow_path) {
         self->active = FALSE; /* EOS is final if the next batch is entirely denied. */
-        replace_path(self, self->flow_path, TRUE, self->paused);
+        replace_path(self, self->flow_path, REPLACE_FLOW_EOS, TRUE, self->paused);
     } else if (reason != EOS_NATURAL || !start_refill(self)) {
         self->active = FALSE;
         geezer_player_stop(self->player);
@@ -2339,7 +2342,7 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
          * be collecting or resolving when a different listener verifies. */
         gboolean wrong_owner = ok && current && g_strcmp0(current->account_id, job->account_id);
         if (self->account_id ? !ok || strcmp(self->account_id, job->account_id) : wrong_owner) {
-            if (wrong_owner) {
+            if (wrong_owner || self->replacing == REPLACE_FLOW_EOS) {
                 stop_playback(self, TRUE);
                 if (!current_job(self, job)) { g_clear_error(&error); return; }
             } else {
@@ -2437,7 +2440,8 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
          * atomic edit; an EOS or another submission can reenter either. */
         if (ok && job->paths) edit_description = commit_queue_paths(self, job);
         if (job->cancel == self->collect_cancel) {
-            self->collecting = self->replacing = FALSE;
+            self->collecting = FALSE;
+            self->replacing = REPLACE_NONE;
             g_clear_object(&self->collect_cancel);
             if (job->paths) self->pending_paths -= MIN(self->pending_paths, job->paths->len);
         }
@@ -3936,7 +3940,7 @@ void geezer_controller_play_path(GeezerController *self, const gchar *path, gboo
         return;
     }
     if (!append) {
-        replace_path(self, path, TRUE, FALSE);
+        replace_path(self, path, REPLACE_EXPLICIT, TRUE, FALSE);
         return;
     }
     const gchar *paths[] = {path};
@@ -4044,7 +4048,7 @@ gboolean geezer_controller_queue_listing_tracked(GeezerController *self,
 }
 
 static void replace_collection(GeezerController *self, Job *job,
-                               gboolean active, gboolean paused)
+                               Replacement reason, gboolean active, gboolean paused)
 {
     self->restore_blocked = TRUE;
     job->album_artist = album_artist_hint(self, job->path);
@@ -4057,17 +4061,24 @@ static void replace_collection(GeezerController *self, Job *job,
     cancel_collections(self);
     self->waiting_next = waiting;
     if (!self->queue->len) self->active = self->paused = FALSE; /* Superseded empty-queue append. */
+    self->replacing = reason;
     self->replacement_state = !active ? GEEZER_PLAYER_STOPPED : paused ? GEEZER_PLAYER_PAUSED : GEEZER_PLAYER_PLAYING;
     start_collect(self, job);
 }
 
 static void replace_path(GeezerController *self, const gchar *path,
-                         gboolean active, gboolean paused)
+                         Replacement reason, gboolean active, gboolean paused)
 {
-    Job *job = new_job(self, JOB_COLLECT);
+    Job *job = reason == REPLACE_EXPLICIT ? new_job(self, JOB_COLLECT) :
+        new_queue_job(self, JOB_COLLECT, geezer_controller_current(self));
+    if (!job) {
+        if (reason == REPLACE_FLOW_EOS) geezer_player_unload(self->player);
+        report(self, "Connect the original account to continue Flow.");
+        return;
+    }
     job->path = geezer_controller_collection_path(path);
     job->source_title = source_title_hint(self, job->path);
-    replace_collection(self, job, active, paused);
+    replace_collection(self, job, reason, active, paused);
 }
 
 static void start_collect(GeezerController *self, Job *job)
@@ -4078,7 +4089,6 @@ static void start_collect(GeezerController *self, Job *job)
     }
     job->generation = self->queue_generation;
     self->collecting = TRUE;
-    self->replacing = !job->append;
     submit(self, job, &self->collect_cancel);
     changed(self);
 }
@@ -4199,7 +4209,7 @@ void geezer_controller_play_listing(GeezerController *self, guint position)
             g_ptr_array_add(job->tracks, track);
         }
     }
-    replace_collection(self, job, TRUE, FALSE);
+    replace_collection(self, job, REPLACE_EXPLICIT, TRUE, FALSE);
 }
 
 gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri)
@@ -4455,12 +4465,12 @@ void geezer_controller_clear_upcoming(GeezerController *self)
     guint first = self->cursor + 1;
     gboolean edited = clearable_tail(self);
     gboolean waiting = self->waiting_next != EOS_NONE;
+    gboolean ended_flow = self->replacing == REPLACE_FLOW_EOS;
     if (edited) remember_undo(self);
     self->tail_suppressed = TRUE;
-    /* A separately requested replacement still owns its active collection.
-     * All queued additions are dropped; ordinary addition jobs are cancelled
-     * too, so an obsolete completion cannot refill the cleared future. */
-    if (self->replacing) {
+    /* Only an explicit replacement survives Clear. A Flow replacement from
+     * natural EOS still belongs to the future being cleared. */
+    if (self->replacing && !ended_flow) {
         self->pending_paths = 0;
         cancel_pending_collections(self);
     } else cancel_collections(self);
@@ -4472,7 +4482,10 @@ void geezer_controller_clear_upcoming(GeezerController *self)
         self->active = self->paused = FALSE;
     }
     if (edited) ++self->queue_revision;
-    if (waiting) advance_after_eos(self, EOS_NO_REFILL);
+    /* EOS leaves playbin3 open for the replacement. Release it after the
+     * edit is committed, without Stop's invalidation of the new Undo. */
+    if (ended_flow) geezer_player_unload(self->player);
+    else if (waiting) advance_after_eos(self, EOS_NO_REFILL);
     if (edited) queue_edited(self, "Cleared upcoming tracks");
     else changed(self);
 }
@@ -4609,7 +4622,8 @@ void geezer_controller_next(GeezerController *s)
     if (!(s->flow_path && s->cursor + 1 >= s->queue->len)) invalidate_preparation(s);
     if (!geezer_controller_can_next(s)) return;
     gboolean active = geezer_controller_active(s), paused = geezer_controller_state(s) == GEEZER_PLAYER_PAUSED;
-    if (s->flow_path && s->cursor + 1 >= s->queue->len) replace_path(s, s->flow_path, active, paused);
+    if (s->flow_path && s->cursor + 1 >= s->queue->len)
+        replace_path(s, s->flow_path, REPLACE_FLOW_NEXT, active, paused);
     else {
         if (s->replacing) cancel_collections(s);
         select_index(s, s->cursor + 1 < s->queue->len ? s->cursor + 1 : 0, active, paused);
