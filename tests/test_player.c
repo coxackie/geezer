@@ -925,12 +925,14 @@ static void test_nonseekable_offset(gconstpointer data)
         for (guint i = 0; i < 500 && geezer_player_get_loading(player); ++i) pump(10);
         g_assert_false(geezer_player_get_loading(player));
         geezer_player_seek(player, G_USEC_PER_SEC / 2);
+        g_assert_true(geezer_player_get_seek_pending(player));
     } else g_assert_true(geezer_player_load_at(player, uri, NULL, NULL, G_USEC_PER_SEC / 2, 0, FALSE, NULL));
     for (guint i = 0; i < 500 && !events.errors && !events.ended; ++i) pump(10);
     g_assert_cmpuint(events.errors, ==, 1);
     g_assert_cmpstr(events.last_error, ==, user_seek ? "This stream cannot seek to that position." :
                                                       "This stream cannot start at the requested position.");
     g_assert_cmpint(geezer_player_get_state(player), ==, user_seek ? GEEZER_PLAYER_PAUSED : GEEZER_PLAYER_STOPPED);
+    g_assert_false(geezer_player_get_seek_pending(player));
     g_assert_cmpint(geezer_player_get_resume_position(player), ==, 0);
     g_assert_false(geezer_player_get_loading(player));
     g_assert_false(listening(player).started);
@@ -2000,9 +2002,12 @@ static void test_native_replacement_and_seek(void)
     g_rmdir(directory); g_free(directory);
 }
 
+typedef enum { PENDING_IDENTITY, DELAYED_SEEK, STALE_SEEK } PendingAction;
+
 static void test_native_pending_identity(gconstpointer data)
 {
-    gboolean seek = GPOINTER_TO_INT(data);
+    PendingAction action = GPOINTER_TO_INT(data);
+    gboolean seek = action == DELAYED_SEEK;
     GError *error = NULL;
     gchar *directory = g_dir_make_tmp("geezer-native-identity-XXXXXX", &error);
     g_assert_no_error(error);
@@ -2036,7 +2041,10 @@ static void test_native_pending_identity(gconstpointer data)
     g_assert_cmpuint(pending.generation, ==, first.generation);
     g_assert_true(pending.completed);
     g_assert_cmpint(geezer_player_get_duration(player), ==, duration * G_USEC_PER_SEC);
-    geezer_player_sync_transition(player);
+    if (action == STALE_SEEK) {
+        geezer_player_seek(player, 1500000); /* Withdrawing A's successor adopts B. */
+        g_assert_cmpint(geezer_player_get_resume_position(player), <, G_USEC_PER_SEC);
+    } else geezer_player_sync_transition(player);
     g_assert_cmpuint(transitions.count, ==, 1);
     g_assert_cmpuint(transitions.token, ==, 77);
     geezer_player_listening_snapshot(player, &pending);
@@ -2707,8 +2715,9 @@ int main(int argc, char **argv)
     g_test_add_func("/player/native-stopped-replay", test_native_stopped_replay);
     g_test_add_func("/player/native-preparation-coalesced", test_native_preparation_coalesced);
     g_test_add_func("/player/native-repeat-occurrence", test_native_repeat_occurrence);
-    g_test_add_data_func("/player/native-pending-identity", NULL, test_native_pending_identity);
-    g_test_add_data_func("/player/native-delayed-seek", GINT_TO_POINTER(TRUE), test_native_pending_identity);
+    g_test_add_data_func("/player/native-pending-identity", GINT_TO_POINTER(PENDING_IDENTITY), test_native_pending_identity);
+    g_test_add_data_func("/player/native-delayed-seek", GINT_TO_POINTER(DELAYED_SEEK), test_native_pending_identity);
+    g_test_add_data_func("/player/native-stale-seek", GINT_TO_POINTER(STALE_SEEK), test_native_pending_identity);
     g_test_add_func("/player/native-successor-failure", test_native_successor_failure);
     g_test_add_func("/player/native-successor-format-failure", test_native_successor_format_failure);
     g_test_add_func("/player/native-replacement-seek", test_native_replacement_and_seek);

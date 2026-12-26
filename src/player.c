@@ -368,6 +368,7 @@ struct _GeezerPlayer {
     gint64 position, duration;
     gint64 resume_confirmed, pending_seek_us; /* -1 means no pending target; zero is a seek. */
     guint64 seek_id; /* Monotonic across loads, including stopped replays. */
+    gboolean seek_pending; /* Through owner delivery, not just engine clock confirmation. */
     gdouble volume;
     GeezerListeningSnapshot listening;
     guint64 meter_generation;
@@ -381,6 +382,7 @@ struct _GeezerPlayer {
     void (*test_before_buffering)(gpointer);
     gpointer test_before_buffering_data;
     guint test_changed_sources;
+    gint test_seek_notifications;
 #endif
 };
 G_DEFINE_TYPE(GeezerPlayer, geezer_player, G_TYPE_OBJECT)
@@ -437,6 +439,7 @@ static void listening_reset_locked(GeezerPlayer *p)
     p->listening.generation = next;
     p->resume_confirmed = 0;
     p->pending_seek_us = -1;
+    p->seek_pending = FALSE;
     p->actual_playing = p->listen_buffering = p->listen_seeking = FALSE;
     p->listen_frozen = FALSE;
     p->meter_segment_valid = p->meter_flushing = FALSE;
@@ -640,7 +643,7 @@ static void listening_sample_locked(GeezerPlayer *p, gint64 position, gboolean v
 
 typedef struct {
     GWeakRef player;
-    guint64 generation;
+    guint64 generation, seek_id;
     guint signal;
     gint64 position;
     gchar *error;
@@ -676,6 +679,8 @@ static gboolean deliver(gpointer data)
         /* A transition callback may synchronously load/Stop another item. */
         g_mutex_lock(&p->mutex);
         current = notification_current_locked(p, n->signal, generation);
+        /* Older completions still emit in order, but cannot settle a newer seek. */
+        if (current && n->seek_id && n->seek_id == p->seek_id) p->seek_pending = FALSE;
         g_mutex_unlock(&p->mutex);
     }
     if (current && n->signal != SIGNAL_TRANSITION) {
@@ -707,8 +712,8 @@ static gboolean changed_already_pending(GeezerPlayer *p, guint64 generation)
     return p->changed_source != NULL;
 }
 
-static void notify_player(GeezerPlayer *p, guint64 generation, guint signal,
-                          const gchar *error, gint64 position)
+static void queue_notification(GeezerPlayer *p, guint64 generation, guint signal,
+                               const gchar *error, gint64 position, guint64 seek_id)
 {
     if (signal == SIGNAL_CHANGED) {
         g_mutex_lock(&p->mutex);
@@ -718,7 +723,7 @@ static void notify_player(GeezerPlayer *p, guint64 generation, guint signal,
     }
     Notification *n = g_new0(Notification, 1);
     g_weak_ref_init(&n->player, p);
-    n->generation = generation; n->signal = signal;
+    n->generation = generation; n->signal = signal; n->seek_id = seek_id;
     n->error = g_strdup(error); n->position = position;
     /* An idle source always marshals to the owner; invoke() can run directly
      * if a worker happens to acquire an otherwise idle main context. */
@@ -742,8 +747,17 @@ static void notify_player(GeezerPlayer *p, guint64 generation, guint signal,
         if (pending) g_source_unref(idle);
     } else {
         g_source_attach(idle, p->context);
+#ifdef GEEZER_TESTING
+        if (seek_id) g_atomic_int_inc(&p->test_seek_notifications);
+#endif
         g_source_unref(idle);
     }
+}
+
+static void notify_player(GeezerPlayer *p, guint64 generation, guint signal,
+                          const gchar *error, gint64 position)
+{
+    queue_notification(p, generation, signal, error, position, 0);
 }
 
 static void command_free(Command *c)
@@ -1307,7 +1321,8 @@ static gpointer engine_main(gpointer data)
                 if (p->seek_id == c->seek_id) p->pending_seek_us = -1;
                 g_mutex_unlock(&p->mutex);
                 if (have_media && desired != GEEZER_PLAYER_STOPPED)
-                    notify_player(p, generation, SIGNAL_ERROR, "This stream cannot seek to that position.", 0);
+                    queue_notification(p, generation, SIGNAL_ERROR,
+                                       "This stream cannot seek to that position.", 0, issued_seek);
                 break;
             case CMD_VOLUME:
                 g_object_set(p->pipeline, "volume", c->volume, NULL);
@@ -1491,7 +1506,8 @@ static gpointer engine_main(gpointer data)
             query_state(p, generation, TRUE, issued_seek);
             if (seeking) {
                 seeking = FALSE;
-                notify_player(p, seek_generation, SIGNAL_SEEKED, NULL, geezer_player_get_position(p));
+                queue_notification(p, seek_generation, SIGNAL_SEEKED, NULL,
+                                   geezer_player_get_position(p), issued_seek);
             }
             break;
         case GST_MESSAGE_DURATION_CHANGED:
@@ -1893,15 +1909,23 @@ void geezer_player_seek(GeezerPlayer *p, gint64 position)
 {
     g_return_if_fail(GEEZER_IS_PLAYER(p));
     if (position < 0 || position > G_MAXINT64 / GST_USECOND) return;
+    GeezerListeningSnapshot published;
+    geezer_player_listening_snapshot(p, &published);
     geezer_player_clear_next(p);
     Command *c = g_new0(Command, 1); c->kind = CMD_SEEK; c->position = position;
     g_mutex_lock(&p->mutex);
+    if (published.generation != p->listening.generation) {
+        g_mutex_unlock(&p->mutex);
+        command_free(c);
+        return;
+    }
     c->generation = p->generation;
     c->seek_generation = p->listening.generation;
     if (p->duration > 0) c->position = MIN(c->position, MAX(p->duration - 1, 0));
     if (p->state != GEEZER_PLAYER_STOPPED) {
         if (p->current_ticket || p->loading) {
             c->seek_id = ++p->seek_id;
+            p->seek_pending = TRUE;
             p->pending_seek_us = c->position;
         }
         p->listen_seeking = TRUE;
@@ -1987,6 +2011,7 @@ type geezer_player_get_##name(GeezerPlayer *p) { \
 GETTER(state, GeezerPlayerState, p->transition ? p->transition_state : p->state)
 GETTER(loading, gboolean, p->transition ? p->transition_loading : p->loading)
 GETTER(seekable, gboolean, p->transition ? p->transition_seekable : p->seekable)
+GETTER(seek_pending, gboolean, p->state != GEEZER_PLAYER_STOPPED && p->seek_pending)
 GETTER(position, gint64, p->transition ? p->transition_position : p->position)
 GETTER(resume_position, gint64, p->transition ? p->transition_position :
        p->pending_seek_us >= 0 ? p->pending_seek_us : p->resume_confirmed)
@@ -2072,6 +2097,11 @@ void geezer_player_test_notify(GeezerPlayer *p, guint64 generation,
             return;
         }
     g_assert_not_reached();
+}
+
+gint geezer_player_test_seek_notifications(GeezerPlayer *p)
+{
+    return g_atomic_int_get(&p->test_seek_notifications);
 }
 
 guint geezer_player_test_changed_sources(GeezerPlayer *p, gboolean *pending)

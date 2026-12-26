@@ -7127,6 +7127,60 @@ static void seek_slider(GeezerController *controller, GtkWidget *slider, gdouble
     g_assert_cmpint(geezer_controller_position(controller), ==, target);
 }
 
+static void check_slider_handoff(GeezerApplication *app, GtkWindow *window, gboolean repeat)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    GeezerPlayer *player = geezer_controller_player(controller);
+    GtkWidget *slider = find_named(GTK_WIDGET(window), "player-position");
+    connect_playback_account(controller);
+    play_fixture_track(controller);
+    geezer_controller_pause(controller);
+    while (!geezer_controller_can_seek(controller)) g_main_context_iteration(NULL, TRUE);
+    seek_slider(controller, slider, 27.);
+    guint64 serial = geezer_controller_current(controller)->serial;
+    connect_source_audio(player, "next-audio");
+    if (repeat) geezer_controller_set_repeat(controller, GEEZER_REPEAT_TRACK);
+    else {
+        geezer_controller_play_path(controller, FIXTURE_LINK, TRUE);
+        while (geezer_controller_loading(controller)) g_main_context_iteration(NULL, TRUE);
+    }
+    geezer_controller_play(controller);
+    gboolean prepared = FALSE;
+    while (!prepared) {
+        g_main_context_iteration(NULL, TRUE);
+        geezer_controller_test_preparation(controller, NULL, NULL, NULL, &prepared, NULL);
+    }
+    /* Leave the first buffer of the successor unpublished until change-value. */
+    GeezerListeningSnapshot prior, current;
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    do {
+        geezer_player_listening_snapshot(player, &prior);
+        if (prior.completed) break;
+        g_usleep(5 * G_TIME_SPAN_MILLISECOND);
+    } while (g_get_monotonic_time() < deadline);
+    g_assert_true(prior.completed);
+    g_assert_true(gtk_widget_is_sensitive(slider));
+    gboolean handled;
+    g_signal_emit_by_name(slider, "change-value", GTK_SCROLL_JUMP, 15., &handled);
+    g_assert_true(handled);
+    geezer_player_listening_snapshot(player, &current);
+    g_assert_cmpuint(current.generation, ==, prior.generation + 1);
+    g_assert_cmpint(geezer_controller_current(controller)->serial == serial, ==, repeat);
+    g_assert_false(geezer_player_get_seek_pending(player));
+    g_assert_cmpint(geezer_player_get_resume_position(player), <, G_USEC_PER_SEC);
+    /* Check before the next tick can repair a stale GTK default-handler write. */
+    g_assert_cmpfloat(gtk_range_get_value(GTK_RANGE(slider)), <, 1.);
+    geezer_controller_pause(controller);
+    seek_slider(controller, slider, 15.);
+    g_assert_cmpfloat(gtk_range_get_value(GTK_RANGE(slider)), ==, 15.);
+    geezer_controller_stop(controller);
+}
+
+static void check_slider_repeat(GeezerApplication *app, GtkWindow *window) { check_slider_handoff(app, window, TRUE); }
+static void check_slider_next(GeezerApplication *app, GtkWindow *window) { check_slider_handoff(app, window, FALSE); }
+static void test_slider_repeat(void) { run_display_fixture(check_slider_repeat); }
+static void test_slider_next(void) { run_display_fixture(check_slider_next); }
+
 static void assert_lyric_visible(GtkWidget *pane, gint index)
 {
     GtkWidget *list = find_css_class(pane, "lyrics-lines");
@@ -15999,6 +16053,8 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/search/suggestion-actions", test_suggestion_actions);
     g_test_add_func("/gui/search/suggestion-play", test_suggestion_play);
     g_test_add_func("/gui/playlist-edit/track-menus", test_playlist_track_menus);
+    g_test_add_func("/gui/slider/repeat", test_slider_repeat);
+    g_test_add_func("/gui/slider/next", test_slider_next);
     g_test_add_func("/gui/lyrics/lrclib", test_lyrics);
     g_test_add_func("/gui/lyrics/follow", test_lyrics_follow);
     g_test_add_func("/gui/lyrics/privacy", test_lyrics_privacy);

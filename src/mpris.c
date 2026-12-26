@@ -83,6 +83,7 @@ static void snapshot(GeezerMpris *mpris, GeezerMprisState *state)
         state->status = "Stopped";
     if (!valid_loop(state->loop)) state->loop = "None";
     state->position_us = MAX(state->position_us, 0);
+    if (!state->length_us) state->length_us = -1;
     state->volume = isfinite(state->volume) ? CLAMP(state->volume, 0.0, 1.0) : 0.0;
     if (state->track_path && (!g_variant_is_object_path(state->track_path) ||
                               !strcmp(state->track_path, NO_TRACK))) state->track_path = NULL;
@@ -225,11 +226,9 @@ static void method_call(GDBusConnection *connection, const char *sender,
                     destination = 0;
                 else
                     destination = state.position_us + offset;
-                if (state.length_us >= 0 && destination > state.length_us) {
-                    if (state.can_next) mpris->ops.command(mpris->data, "Next");
-                } else {
-                    mpris->ops.seek(mpris->data, destination);
-                }
+                gboolean past_end = state.length_us >= 0 && destination > state.length_us;
+                if (!past_end || state.can_next)
+                    mpris->ops.seek(mpris->data, destination, past_end);
             }
         } else if (strcmp(method, "SetPosition") == 0) {
             const char *track;
@@ -237,7 +236,7 @@ static void method_call(GDBusConnection *connection, const char *sender,
             g_variant_get(parameters, "(&ox)", &track, &position);
             if (state.can_seek && strcmp(track, state.track_path) == 0 && position >= 0 &&
                 (state.length_us < 0 || position < state.length_us))
-                mpris->ops.seek(mpris->data, position);
+                mpris->ops.seek(mpris->data, position, FALSE);
         } else if (strcmp(method, "OpenUri") == 0) {
             const char *uri;
             g_variant_get(parameters, "(&s)", &uri);

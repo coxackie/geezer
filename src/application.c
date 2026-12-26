@@ -3838,9 +3838,11 @@ static void refresh_queue(GeezerApplication *self)
 static gboolean seek_changed(GtkRange *range, GtkScrollType scroll, gdouble value, GeezerApplication *self)
 {
     (void)range; (void)scroll;
-    if (!self->updating && isfinite(value) && value >= 0)
-        geezer_controller_seek(self->controller, (gint64)(value * G_USEC_PER_SEC));
-    return FALSE;
+    if (self->updating) return FALSE;
+    /* A handoff can refresh the slider synchronously. Do not let GTK's
+     * default handler write the rejected target over the new position. */
+    return !isfinite(value) || value < 0 ||
+        !geezer_controller_seek(self->controller, (gint64)(value * G_USEC_PER_SEC));
 }
 
 static void volume_changed(GtkRange *range, GeezerApplication *self)
@@ -7370,8 +7372,13 @@ static void mpris_command(gpointer data, const gchar *method)
     else if (!strcmp(method, "PlayPause")) geezer_controller_toggle(self->controller);
     else if (!strcmp(method, "Stop")) geezer_controller_stop(self->controller);
 }
-static void mpris_seek(gpointer data, gint64 position)
-{ geezer_controller_seek(GEEZER_APPLICATION(data)->controller, position); }
+static void mpris_seek(gpointer data, gint64 position, gboolean past_end)
+{
+    GeezerApplication *self = data;
+    if (self->quit_pending) return;
+    if (past_end) geezer_controller_seek_past_end(self->controller);
+    else geezer_controller_seek(self->controller, position);
+}
 static gboolean open_link(GeezerApplication *self, const gchar *uri)
 {
     g_clear_pointer(&self->pending_open, g_free);

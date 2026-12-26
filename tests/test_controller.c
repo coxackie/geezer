@@ -9752,22 +9752,75 @@ static void await_undelivered_handoff(GeezerController *c)
     g_assert_cmpuint(geezer_controller_current_index(c), ==, 0);
 }
 
+typedef enum { SEEK_CURRENT, SEEK_ROW, SEEK_REPEAT, SEEK_REPEAT_ROW, SEEK_PAST_END } StaleSeek;
+
 static void test_gapless_stale_seek(gconstpointer data)
+{
+    StaleSeek action = GPOINTER_TO_INT(data);
+    gboolean repeat = action == SEEK_REPEAT || action == SEEK_REPEAT_ROW;
+    Fixture f;
+    fixture_init(&f, TRUE);
+    fixture_audio_duration(&f, 2);
+    gapless_queue_paused(&f, repeat ? 1 : action == SEEK_PAST_END ? 3 : 2);
+    GeezerController *c = f.controller;
+    GeezerPlayer *player = geezer_controller_player(c);
+    if (repeat) geezer_controller_set_repeat(c, GEEZER_REPEAT_TRACK);
+    guint64 outgoing = geezer_controller_current(c)->serial;
+    GeezerListeningSnapshot before, after;
+    geezer_player_listening_snapshot(player, &before);
+    await_undelivered_handoff(c);
+    g_assert_true(geezer_controller_can_seek(c));
+    g_assert_cmpuint(geezer_controller_current(c)->serial, ==, outgoing);
+    if (action == SEEK_PAST_END) geezer_controller_seek_past_end(c);
+    else if (action == SEEK_ROW || action == SEEK_REPEAT_ROW)
+        g_assert_false(geezer_controller_seek_serial(c, outgoing, 1500000));
+    else g_assert_false(geezer_controller_seek(c, 1500000));
+    g_assert_cmpuint(geezer_controller_current_index(c), ==, repeat ? 0 : 1);
+    geezer_player_listening_snapshot(player, &after);
+    g_assert_cmpuint(after.generation, ==, before.generation + 1);
+    g_assert_cmpint(geezer_player_get_resume_position(player), <, G_USEC_PER_SEC);
+    g_assert_cmpuint(after.seeks, ==, 0);
+    if (repeat) {
+        /* An intent made after publication on this same row is legitimate. */
+        g_assert_cmpuint(geezer_controller_current(c)->serial, ==, outgoing);
+        g_assert_true(geezer_controller_seek_serial(c, outgoing, 1500000));
+        g_assert_cmpint(geezer_player_get_resume_position(player), >=, 1500000);
+    } else if (action == SEEK_PAST_END) {
+        geezer_controller_seek_past_end(c); /* Now the intent is B's, so advance to C. */
+        g_assert_cmpuint(geezer_controller_current_index(c), ==, 2);
+    }
+    g_assert_cmpuint(f.errors, ==, 0);
+    fixture_clear(&f);
+}
+
+static void test_seek_error_before_queued_eos(void)
 {
     Fixture f;
     fixture_init(&f, TRUE);
     fixture_audio_duration(&f, 2);
     gapless_queue_paused(&f, 2);
     GeezerController *c = f.controller;
-    guint64 outgoing = geezer_controller_current(c)->serial;
-    await_undelivered_handoff(c);
-    g_assert_true(geezer_controller_can_seek(c));
-    g_assert_cmpuint(geezer_controller_current(c)->serial, ==, outgoing);
-    if (GPOINTER_TO_INT(data)) geezer_controller_seek_serial(c, outgoing, 1500000);
-    else geezer_controller_seek(c, 1500000);
+    GeezerPlayer *player = geezer_controller_player(c);
+    guint held = gate_add(&f, "media"); /* Force ordinary EOS rather than native handoff. */
+    geezer_controller_play(c);
+    WAIT_UNTIL(gate_entered(&f, held));
+    GeezerListeningSnapshot sample;
+    geezer_player_listening_snapshot(player, &sample);
+    g_assert_cmpint(geezer_player_get_state(player), ==, GEEZER_PLAYER_PLAYING);
+    /* Queue the nonterminal error on this first load, but hold delivery until
+     * the engine has stopped naturally. The error must not consume EOS. */
+    geezer_player_test_notify(player, sample.generation, "error", "This stream cannot seek to that position.", 0);
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (geezer_player_get_state(player) != GEEZER_PLAYER_STOPPED && g_get_monotonic_time() < deadline)
+        g_usleep(5 * G_TIME_SPAN_MILLISECOND);
+    geezer_player_listening_snapshot(player, &sample);
+    g_assert_true(sample.completed);
+    WAIT_UNTIL(f.errors && (!geezer_controller_active(c) || geezer_controller_current_index(c) == 1));
     g_assert_cmpuint(geezer_controller_current_index(c), ==, 1);
-    g_assert_cmpint(geezer_player_get_resume_position(geezer_controller_player(c)), <, G_USEC_PER_SEC);
-    g_assert_cmpuint(f.errors, ==, 0);
+    gate_release(&f, held);
+    WAIT_UNTIL(!geezer_controller_loading(c));
+    g_assert_cmpint(geezer_player_get_state(player), ==, GEEZER_PLAYER_PLAYING);
+    g_assert_cmpuint(f.errors, ==, 1);
     fixture_clear(&f);
 }
 
@@ -10088,6 +10141,41 @@ static void test_account_renewal(void)
     g_assert_false(geezer_controller_refreshing_favourites(c));
     g_assert_cmpuint(geezer_controller_queue(c)->len, ==, 0);
     g_assert_cmpint(geezer_player_get_state(player), ==, GEEZER_PLAYER_STOPPED);
+    g_assert_cmpuint(f.errors, ==, 0);
+    fixture_clear(&f);
+}
+
+static void check_seek_delivery(GeezerController *c, gint64 position, guint *count)
+{
+    ++*count;
+    g_assert_cmpuint(*count, <=, 2);
+    g_assert_cmpint(position, ==, (*count == 1 ? 1 : 3) * G_USEC_PER_SEC);
+    if (*count == 1) g_assert_false(geezer_controller_can_switch(c));
+    else g_assert_true(geezer_controller_can_switch(c));
+}
+
+static void test_session_delayed_seek(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    track_paused(&f);
+    GeezerController *c = f.controller;
+    GeezerPlayer *player = geezer_controller_player(c);
+    guint delivered = 0;
+    g_signal_connect(c, "seeked", G_CALLBACK(check_seek_delivery), &delivered);
+    /* Let both seeks finish on the engine without dispatching either result.
+     * Even a confirmed clock cannot settle the second on the first delivery. */
+    for (gint i = 1; i <= 2; ++i) {
+        geezer_controller_seek(c, (i == 1 ? 1 : 3) * G_USEC_PER_SEC);
+        gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+        while (geezer_player_test_seek_notifications(player) < i && g_get_monotonic_time() < deadline)
+            g_usleep(5 * G_TIME_SPAN_MILLISECOND);
+        g_assert_cmpint(geezer_player_test_seek_notifications(player), ==, i);
+        g_assert_false(geezer_controller_can_switch(c));
+    }
+    g_assert_cmpuint(delivered, ==, 0);
+    WAIT_UNTIL(delivered == 2);
+    assert_session_clock(c, 1, 0, TRUE, 3 * G_USEC_PER_SEC);
     g_assert_cmpuint(f.errors, ==, 0);
     fixture_clear(&f);
 }
@@ -10831,6 +10919,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/session/preload-bad-audio", test_session_preload_bad_audio);
     g_test_add_func("/controller/session/profile-retry", test_session_profile_retry);
     g_test_add_func("/controller/session/immediate-seek", test_session_immediate_seek);
+    g_test_add_func("/controller/session/delayed-seek", test_session_delayed_seek);
     g_test_add_data_func("/controller/normalise/single-to-album", NULL, test_normalise_source);
     g_test_add_data_func("/controller/normalise/album-to-single", GINT_TO_POINTER(TRUE), test_normalise_source);
     g_test_add_func("/controller/gapless/native-sequence", test_gapless_native_sequence);
@@ -10839,8 +10928,11 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/gapless/preparation-bound-priority", test_gapless_preparation_bound_and_priority);
     g_test_add_func("/controller/gapless/preparation-failure-fallback", test_gapless_preparation_failure_fallback);
     g_test_add_func("/controller/gapless/history-opt-in", test_gapless_history_opt_in);
-    g_test_add_data_func("/controller/gapless/lyric-seek", GINT_TO_POINTER(TRUE), test_gapless_stale_seek);
-    g_test_add_data_func("/controller/gapless/published-seek", GINT_TO_POINTER(FALSE), test_gapless_stale_seek);
+    g_test_add_data_func("/controller/gapless/lyric-seek", GINT_TO_POINTER(SEEK_ROW), test_gapless_stale_seek);
+    g_test_add_data_func("/controller/gapless/published-seek", GINT_TO_POINTER(SEEK_CURRENT), test_gapless_stale_seek);
+    g_test_add_data_func("/controller/gapless/repeat-seek", GINT_TO_POINTER(SEEK_REPEAT), test_gapless_stale_seek);
+    g_test_add_data_func("/controller/gapless/repeat-lyric-seek", GINT_TO_POINTER(SEEK_REPEAT_ROW), test_gapless_stale_seek);
+    g_test_add_data_func("/controller/gapless/seek-past-end", GINT_TO_POINTER(SEEK_PAST_END), test_gapless_stale_seek);
     g_test_add_func("/controller/gapless/pending-transition-removal", test_gapless_pending_transition_removal);
     g_test_add_func("/controller/gapless/preparation-account-cancellation", test_gapless_preparation_account_cancellation);
     g_test_add_func("/controller/quality/account-limits", test_quality_limits);
@@ -10870,6 +10962,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/recents/context-snapshot-fresh-collection", test_recents_context_snapshot_and_fresh_collection);
     g_test_add_func("/controller/listening/pause-seek-stop", test_listening_pause_seek_stop);
     g_test_add_func("/controller/listening/nonstopping-error-eos", test_listening_nonstopping_error_eos);
+    g_test_add_func("/controller/listening/seek-error-before-eos", test_seek_error_before_queued_eos);
     g_test_add_func("/controller/listening/terminal-error-order", test_listening_terminal_error_order);
     g_test_add_func("/controller/listening/play-before-queued-eos", test_listening_play_before_queued_eos);
     g_test_add_func("/controller/listening/eos-repeat", test_listening_eos_repeat);

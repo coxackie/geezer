@@ -83,7 +83,10 @@ void geezer_player_pause(GeezerPlayer *player);
 void geezer_player_stop(GeezerPlayer *player);
 /* Unlike Stop, discard the ticket instead of keeping it for replay. */
 void geezer_player_unload(GeezerPlayer *player);
+/* Targets the published listen. Pending lasts until owner-context delivery
+ * of the latest seek's completion or rejection, or the end of that listen. */
 void geezer_player_seek(GeezerPlayer *player, gint64 position_us);
+gboolean geezer_player_get_seek_pending(GeezerPlayer *player);
 void geezer_player_set_volume(GeezerPlayer *player, gdouble volume);
 gboolean geezer_player_has_preamp(GeezerPlayer *player);
 void geezer_player_set_normalise_volume(GeezerPlayer *player, gboolean enabled);
@@ -124,6 +127,8 @@ void geezer_player_listening_snapshot(GeezerPlayer *player,
 void geezer_player_test_connect_fd(GeezerPlayer *player, int fd);
 gboolean geezer_player_test_next_submitted(GeezerPlayer *player);
 gint geezer_player_test_queued_commands(GeezerPlayer *player);
+/* Cumulative engine seek outcomes posted, including those awaiting delivery. */
+gint geezer_player_test_seek_notifications(GeezerPlayer *player);
 /* Isolated custom source with synthetic stream parameters, and a referenced
  * null sink for observing decoded output. These are absent from production. */
 GstElement *geezer_player_test_source_new(int fd);

@@ -9,7 +9,7 @@ typedef struct GeezerMpris GeezerMpris;
  * queue occurrence; track_id is the original source ID (positive decimal,
  * 1..32 ASCII digits), never a resolved fallback. art_uri is a public artwork
  * URL or a complete, validated local export. Never expose resolved media URLs,
- * cookies or credentials. Times are microseconds; negative length is unknown. */
+ * cookies or credentials. Times are microseconds; nonpositive length is unknown. */
 typedef struct {
     const char *status;                /* Stopped, Playing or Paused */
     const char *loop;                  /* None, Track or Playlist */
@@ -24,7 +24,9 @@ typedef struct {
     void (*snapshot)(gpointer data, GeezerMprisState *state);
     /* Next, Previous, Pause, PlayPause, Stop, Play, Quit or Raise. */
     void (*command)(gpointer data, const char *method);
-    void (*seek)(gpointer data, gint64 absolute_us);
+    /* A relative Seek past the known end requests Next only if the sampled
+     * playback is still current. SetPosition never requests advancement. */
+    void (*seek)(gpointer data, gint64 absolute_us, gboolean past_end);
     /* Receives HTTPS URIs only; reject unsupported catalogue links with an error. */
     gboolean (*open_uri)(gpointer data, const char *uri, GError **error);
     void (*set_volume)(gpointer data, double volume);

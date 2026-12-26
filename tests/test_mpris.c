@@ -24,6 +24,7 @@ typedef struct {
     char loop[16], last_command[32], track_path[64];
     guint command_count, open_count, seek_count, volume_count, loop_count;
     gint64 sought;
+    gboolean past_end;
     char *opened;
     guint properties_count, seeked_count;
     GVariant *last_changes;
@@ -63,12 +64,13 @@ static void command(gpointer data, const char *method)
     g_strlcpy(fixture->last_command, method, sizeof fixture->last_command);
 }
 
-static void seek(gpointer data, gint64 position)
+static void seek(gpointer data, gint64 position, gboolean past_end)
 {
     Fixture *fixture = data;
     fixture->seek_count++;
     fixture->sought = position;
-    fixture->state.position_us = position;
+    fixture->past_end = past_end;
+    if (!past_end) fixture->state.position_us = position;
 }
 
 static gboolean open_uri(gpointer data, const char *uri, GError **error)
@@ -335,12 +337,38 @@ static void test_seeking(Fixture *fixture, gconstpointer data)
     invoke(fixture, PLAYER_INTERFACE, "SetPosition",
         g_variant_new("(ox)", fixture->state.track_path, fixture->state.length_us), TRUE);
     g_assert_cmpuint(fixture->seek_count, ==, 3);
+    g_assert_false(fixture->past_end);
+    /* Unlike a standalone Next, this is still bound to the sampled track. */
     invoke(fixture, PLAYER_INTERFACE, "Seek", g_variant_new("(x)", G_MAXINT64), TRUE);
-    g_assert_cmpuint(fixture->command_count, ==, 1);
-    g_assert_cmpstr(fixture->last_command, ==, "Next");
+    g_assert_cmpuint(fixture->command_count, ==, 0);
+    g_assert_cmpuint(fixture->seek_count, ==, 4);
+    g_assert_true(fixture->past_end);
+    g_assert_cmpint(fixture->sought, ==, G_MAXINT64);
     fixture->state.can_next = FALSE;
     invoke(fixture, PLAYER_INTERFACE, "Seek", g_variant_new("(x)", G_MAXINT64), TRUE);
-    g_assert_cmpuint(fixture->command_count, ==, 1);
+    g_assert_cmpuint(fixture->seek_count, ==, 4);
+    g_assert_cmpuint(fixture->command_count, ==, 0);
+}
+
+static void test_seek_unknown_length(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    for (gint64 length = -1; length <= 0; ++length) {
+        fixture->state.length_us = length;
+        fixture->state.position_us = 1000000;
+        invoke(fixture, PLAYER_INTERFACE, "Seek", g_variant_new("(x)", (gint64)500000), TRUE);
+        g_assert_cmpuint(fixture->command_count, ==, 0);
+        g_assert_false(fixture->past_end);
+        g_assert_cmpint(fixture->sought, ==, 1500000);
+        invoke(fixture, PLAYER_INTERFACE, "SetPosition",
+            g_variant_new("(ox)", GEEZER_APP_PATH "/track/stale", (gint64)2000000), TRUE);
+        g_assert_cmpint(fixture->sought, ==, 1500000);
+        invoke(fixture, PLAYER_INTERFACE, "SetPosition",
+            g_variant_new("(ox)", fixture->state.track_path, (gint64)3000000), TRUE);
+        g_assert_cmpint(fixture->sought, ==, 3000000);
+        g_autoptr(GVariant) metadata = get(fixture, PLAYER_INTERFACE, "Metadata");
+        g_assert_null(g_variant_lookup_value(metadata, "mpris:length", NULL));
+    }
 }
 
 static void test_properties(Fixture *fixture, gconstpointer data)
@@ -601,6 +629,7 @@ int main(int argc, char **argv)
     g_test_add("/mpris/artwork-publication", Fixture, NULL, setup, test_artwork_publication, teardown);
     g_test_add("/mpris/boundaries", Fixture, NULL, setup, test_boundaries, teardown);
     g_test_add("/mpris/seeking", Fixture, NULL, setup, test_seeking, teardown);
+    g_test_add("/mpris/seek-unknown-length", Fixture, NULL, setup, test_seek_unknown_length, teardown);
     g_test_add("/mpris/properties", Fixture, NULL, setup, test_properties, teardown);
     g_test_add("/mpris/commands", Fixture, NULL, setup, test_commands, teardown);
     g_test_add("/mpris/open-uri", Fixture, NULL, setup, test_open_uri, teardown);

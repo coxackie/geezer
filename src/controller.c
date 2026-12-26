@@ -47,9 +47,9 @@ struct _GeezerController {
     guint cursor;
     /* A delayed disk read may restore only a pristine controller. A restored
      * offset belongs to one occurrence, not to a row number or a track ID. */
-    gboolean restore_blocked, session_committed, activating, seeking;
+    gboolean restore_blocked, session_committed, activating;
     guint session_mutating;
-    guint64 loaded_serial; /* Last accepted load or native promotion. */
+    guint64 loaded_serial, loaded_generation; /* Queue row and listen at load or native promotion. */
     guint64 resume_serial;
     gint64 resume_position;
     guint preload_timeout; /* Nonzero from speculative resolve until Play or discard. */
@@ -756,7 +756,6 @@ static void player_transition(GeezerPlayer *player,
     const GeezerPlayerTransition *transition, GeezerController *self)
 {
     if (self->shutting_down || !self->active) return;
-    self->seeking = FALSE;
     guint index = G_MAXUINT;
     for (guint i = 0; i < self->queue->len; ++i)
         if (((GeezerQueueItem *)g_ptr_array_index(self->queue, i))->serial == self->next_serial) {
@@ -797,6 +796,7 @@ static void player_transition(GeezerPlayer *player,
     item->track = track;
     self->cursor = index;
     self->loaded_serial = item->serial;
+    self->loaded_generation = transition->current.generation;
     self->resume_serial = 0;
     ++self->queue_revision;
     self->resolving = FALSE;
@@ -837,11 +837,15 @@ static void player_error(GeezerPlayer *player, const gchar *message, GeezerContr
     /* Stop can leave a queued notification until the next player load. */
     if (self->preloaded) { expire_preload(self); return; }
     if (self->shutting_down || self->resolving || !self->loaded_serial) return;
-    self->seeking = FALSE;
-    gboolean stopped = geezer_player_get_state(player) == GEEZER_PLAYER_STOPPED;
+    gboolean terminal = geezer_player_get_state(player) == GEEZER_PLAYER_STOPPED;
     GeezerListeningSnapshot final;
-    if (stopped) {
+    if (terminal) {
         geezer_player_listening_snapshot(player, &final);
+        /* A queued seek rejection may arrive after natural stop. Leave that
+         * completed listen and queue advancement to the pending EOS. */
+        terminal = !final.completed;
+    }
+    if (terminal) {
         finish_heard(self, &final);
         if (self->refilling) cancel_collections(self);
         self->resume_serial = self->loaded_serial = 0;
@@ -851,7 +855,7 @@ static void player_error(GeezerPlayer *player, const gchar *message, GeezerContr
      * Deliver the error first; an error handler may itself replay or quit,
      * so finalize only the failed generation, not a new player's snapshot. */
     report(self, message);
-    if (stopped) geezer_listening_finish(self->listening, &final, !final.completed);
+    if (terminal) geezer_listening_finish(self->listening, &final, TRUE);
     changed(self);
 }
 
@@ -859,7 +863,6 @@ static void player_seeked(GeezerPlayer *player, gint64 position, GeezerControlle
 {
     (void)player;
     if (self->shutting_down || !self->loaded_serial) return;
-    self->seeking = FALSE;
     g_signal_emit(self, signals[SEEKED], 0, position);
 }
 
@@ -933,7 +936,6 @@ static void player_eos(GeezerPlayer *player, GeezerController *self)
     sync_transition(self);
     if (self->shutting_down || !self->active || self->resolving || !self->loaded_serial) return;
     guint64 generation = self->resolve_generation;
-    self->seeking = FALSE;
     self->resume_serial = self->loaded_serial = 0;
     invalidate_preparation(self);
     listening_finish(self, FALSE);
@@ -2129,9 +2131,10 @@ static void publish_track(GeezerController *self, GeezerQueueItem *item, GeezerT
 
 static void begin_current(GeezerController *self, GeezerQueueItem *item)
 {
-    self->loaded_serial = item->serial;
     GeezerListeningSnapshot snapshot;
     geezer_player_listening_snapshot(self->player, &snapshot);
+    self->loaded_serial = item->serial;
+    self->loaded_generation = snapshot.generation;
     begin_heard(self, &snapshot, 0);
     geezer_listening_begin(self->listening, item->track, snapshot.generation,
         item->source_path && dynamic_collection(item->source_path), self->shuffled);
@@ -3513,9 +3516,10 @@ gboolean geezer_controller_can_switch(GeezerController *self)
     if (self->shutting_down || self->session_mutating || self->transitioning || self->changing_next ||
         self->account_cancel || self->playlist_write_cancel || self->profile_writing ||
         g_hash_table_size(self->favourite_pending) || self->pending_appends.length ||
-        self->seeking || self->waiting_next || geezer_controller_loading(self)) return FALSE;
+        self->waiting_next || geezer_controller_loading(self)) return FALSE;
     /* The engine may already have stopped with EOS/error awaiting delivery. */
-    return !self->active || (self->loaded_serial && geezer_player_get_state(self->player) != GEEZER_PLAYER_STOPPED);
+    return !self->active || (self->loaded_serial && !geezer_player_get_seek_pending(self->player) &&
+                             geezer_player_get_state(self->player) != GEEZER_PLAYER_STOPPED);
 }
 
 void geezer_controller_hold_session(GeezerController *self, gboolean hold)
@@ -4161,7 +4165,6 @@ static void select_index_at(GeezerController *self, guint index, gboolean active
         finish_heard(self, &previous);
         self->cursor = index;
     }
-    self->seeking = FALSE;
     self->loaded_serial = 0;
     /* stop() notifies synchronously. Keep the application hold through a handoff,
      * even if the outgoing Flow track already reached EOS. */
@@ -4461,7 +4464,6 @@ static void stop_playback(GeezerController *s, gboolean cancel_queue_jobs)
 {
     ++s->session_mutating;
     sync_transition(s);
-    s->seeking = FALSE;
     s->resume_serial = s->loaded_serial = 0;
     invalidate_preparation(s);
     invalidate_undo(s);
@@ -4516,28 +4518,44 @@ void geezer_controller_previous(GeezerController *s)
 }
 gboolean geezer_controller_can_seek(GeezerController *s)
 { return s->active && geezer_player_get_seekable(s->player); }
-void geezer_controller_seek(GeezerController *s, gint64 position)
+
+static gboolean seek_matches(GeezerController *s, guint64 serial, guint64 generation)
 {
-    /* MPRIS and the slider use the published track, before sync_transition
-     * can promote an already audible successor. */
-    GeezerQueueItem *item = geezer_controller_current(s);
-    if (item) geezer_controller_seek_serial(s, item->serial, position);
+    return !s->shutting_down && !s->session_mutating && !s->transitioning &&
+        serial && serial == s->loaded_serial && generation == s->loaded_generation &&
+        geezer_controller_can_seek(s);
 }
-void geezer_controller_seek_serial(GeezerController *s, guint64 serial, gint64 position)
+
+static gboolean prepare_seek(GeezerController *s, guint64 serial)
 {
+    /* Either reconciliation or withdrawal can publish a new listen on the
+     * very same queue row. Never retarget the original intent to it. */
+    guint64 generation = s->loaded_generation;
     sync_transition(s);
-    if (!serial || serial != s->loaded_serial) return;
-    /* The player silently ignores targets that overflow nanoseconds. */
-    if (!s->shutting_down && !s->session_mutating && position >= 0 && position <= G_MAXINT64 / 1000 && geezer_controller_can_seek(s)) {
-        invalidate_preparation(s);
-        /* Withdrawal can itself promote a successor. */
-        if (serial == s->loaded_serial) {
-            s->resume_serial = 0;
-            s->seeking = TRUE;
-            geezer_player_seek(s->player, position);
-        }
-        changed(s);
-    }
+    if (!seek_matches(s, serial, generation)) return FALSE;
+    invalidate_preparation(s);
+    if (seek_matches(s, serial, generation)) return TRUE;
+    changed(s); /* Withdrawal suppressed the transition's synchronous notification. */
+    return FALSE;
+}
+
+gboolean geezer_controller_seek(GeezerController *s, gint64 position)
+{
+    GeezerQueueItem *item = geezer_controller_current(s);
+    return item && geezer_controller_seek_serial(s, item->serial, position);
+}
+gboolean geezer_controller_seek_serial(GeezerController *s, guint64 serial, gint64 position)
+{
+    if (position < 0 || position > G_MAXINT64 / 1000 || !prepare_seek(s, serial)) return FALSE;
+    s->resume_serial = 0;
+    geezer_player_seek(s->player, position);
+    changed(s);
+    return TRUE;
+}
+void geezer_controller_seek_past_end(GeezerController *s)
+{
+    if (geezer_controller_can_next(s) && prepare_seek(s, s->loaded_serial))
+        geezer_controller_next(s);
 }
 void geezer_controller_set_volume(GeezerController *s, gdouble v)
 {

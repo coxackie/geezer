@@ -359,8 +359,12 @@ void geezer_controller_toggle(GeezerController *self);
 void geezer_controller_stop(GeezerController *self);
 void geezer_controller_next(GeezerController *self);
 void geezer_controller_previous(GeezerController *self);
-void geezer_controller_seek(GeezerController *self, gint64 position_us);
-void geezer_controller_seek_serial(GeezerController *self, guint64 serial, gint64 position_us);
+/* TRUE means submitted for the published play of the row, not completed.
+ * Reject stale seeks even on Repeat Track. An over-end MPRIS Seek advances
+ * only if that play is still current. */
+gboolean geezer_controller_seek(GeezerController *self, gint64 position_us);
+gboolean geezer_controller_seek_serial(GeezerController *self, guint64 serial, gint64 position_us);
+void geezer_controller_seek_past_end(GeezerController *self);
 void geezer_controller_set_volume(GeezerController *self, gdouble volume);
 void geezer_controller_set_repeat(GeezerController *self, GeezerRepeat repeat);
 GeezerRepeat geezer_controller_repeat(GeezerController *self);
