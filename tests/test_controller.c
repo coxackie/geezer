@@ -3610,6 +3610,33 @@ static void test_suggestions_isolation(void)
     fixture_clear(&fixture);
 }
 
+static void test_suggestions_append(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    browse(&f, "/playlist/13", FALSE);
+    guint held = gate_add(&f, "search:keep");
+    geezer_controller_suggest(c, "keep", GEEZER_SEARCH_ALL);
+    WAIT_UNTIL(gate_entered(&f, held));
+    browse(&f, "/playlist/13", TRUE);
+    g_assert_true(geezer_controller_suggesting(c));
+    gate_release(&f, held);
+    WAIT_UNTIL(!geezer_controller_suggesting(c));
+    const GeezerListing *suggestions = geezer_controller_suggestions(c);
+    g_assert_cmpuint(suggestions->length, ==, 4);
+    guint changes = f.suggestion_changes;
+    browse(&f, "/playlist/13", TRUE);
+    g_assert_cmpuint(geezer_controller_listing(c)->length, ==, 125);
+    g_assert_cmpuint(f.suggestion_changes, ==, changes);
+    g_assert_cmpuint(suggestions->length, ==, 4);
+    g_assert_cmpstr(geezer_controller_suggestion_query(c), ==, "keep");
+    browse(&f, "/playlist/12", FALSE);
+    g_assert_cmpuint(suggestions->length, ==, 0);
+    g_assert_null(geezer_controller_suggestion_query(c));
+    fixture_clear(&f);
+}
+
 static void test_suggestions_filters(void)
 {
     Fixture fixture;
@@ -11936,6 +11963,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/discography-failure-cancellation", test_discography_failure_and_cancellation);
     g_test_add_func("/controller/discography-shutdown", test_discography_shutdown);
     g_test_add_func("/controller/suggestions-isolation", test_suggestions_isolation);
+    g_test_add_func("/controller/suggestions-append", test_suggestions_append);
     g_test_add_func("/controller/suggestions-filters", test_suggestions_filters);
     g_test_add_func("/controller/suggestions-errors-account", test_suggestions_errors_and_account);
     g_test_add_func("/controller/suggestions-shutdown", test_suggestions_shutdown);

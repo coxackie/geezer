@@ -5225,6 +5225,13 @@ static void refresh_detail_header(GeezerApplication *self, const GeezerListing *
     set_target(self->detail_add, playable ? "app.append-path" : NULL,
                playable ? g_variant_new_string(listing->play_path) : NULL);
 
+    /* An append changes the rows, not the header's action targets. Replacing
+     * the model dismisses an open menu. Still retire revoked permissions. */
+    if (!new_snapshot && listing->kind == GEEZER_ENTITY_PLAYLIST &&
+        (self->playlist_commands != NULL) == (listing->playlist_owned || listing->playlist_foreign)) {
+        if (listing->playlist_foreign) update_playlist_commands(self, FALSE);
+        return;
+    }
     gtk_menu_button_popdown(self->detail_menu);
     g_clear_object(&self->playlist_commands);
     if (visible && (listing->playlist_owned || listing->playlist_foreign)) self->playlist_commands = g_menu_new();

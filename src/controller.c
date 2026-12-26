@@ -329,6 +329,7 @@ static void stop_account_signal(GeezerController *self, guint *signal)
 
 static gboolean invalidate_account_views(GeezerController *self)
 {
+    clear_suggestions(self);
     clear_page_extras(self);
     geezer_listing_clear(&self->home_discovery);
     geezer_controller_track_credits(self, NULL);
@@ -3683,7 +3684,6 @@ static void install_account(GeezerController *self, const GeezerConfig *config, 
     cancel(&self->account_cancel);
     cancel(&self->browse_cancel);
     cancel_continuation(self);
-    clear_suggestions(self);
     reset_read_lanes(self, renewal);
     reset_favourites(self);
     clear_listing(self);
@@ -3753,7 +3753,7 @@ static void browse_page(GeezerController *self, const gchar *path, gboolean more
     g_autofree gchar *destination = geezer_controller_collection_path(more ? self->path : path);
     guint64 navigation = ++self->browse_generation;
     self->playlist_page_size = 0;
-    geezer_controller_cancel_suggestions(self);
+    if (!more || self->listing.edited) geezer_controller_cancel_suggestions(self);
     if (self->shutting_down || !self->authenticated || navigation != self->browse_generation) return;
     /* Invalidate continuations when navigation starts, even if the
      * replacement page is slow or later fails. */

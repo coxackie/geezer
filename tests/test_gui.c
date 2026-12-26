@@ -9893,6 +9893,40 @@ static SourceFixture *start_paged_source(GeezerController *controller, gboolean 
     return fixture;
 }
 
+static void check_append_menus(GeezerApplication *app, GtkWindow *window)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    SourceFixture *fixture = start_paged_source(controller, FALSE, SOURCE_LONG);
+    GtkWidget *root = GTK_WIDGET(window);
+    GtkWidget *search = find_named(root, "search-entry");
+    GtkListBox *list = GTK_LIST_BOX(find_named(root, "search-suggestion-list"));
+    g_assert_true(gtk_widget_grab_focus(search));
+    gtk_editable_set_text(GTK_EDITABLE(search), "resize");
+    while (!gtk_list_box_get_row_at_index(list, 0)) g_main_context_iteration(NULL, TRUE);
+    GtkWidget *row = GTK_WIDGET(gtk_list_box_get_row_at_index(list, 0));
+    GtkMenuButton *button = GTK_MENU_BUTTON(find_widget(row, GTK_TYPE_MENU_BUTTON));
+    for (guint i = 0; i < 2; ++i) {
+        if (i) button = GTK_MENU_BUTTON(find_named(root, "detail-menu"));
+        g_test_message("Append with the %s menu open", i ? "detail" : "suggestion");
+        gtk_menu_button_popup(button);
+        g_autoptr(GtkPopover) popup = g_object_ref(gtk_menu_button_get_popover(button));
+        while (!gtk_widget_get_mapped(GTK_WIDGET(popup))) g_main_context_iteration(NULL, TRUE);
+        geezer_controller_browse(controller, "/playlist/12", TRUE);
+        while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
+        gtk_test_widget_wait_for_draw(root);
+        g_assert_cmpint(g_atomic_int_get(&fixture->continuations), ==, (gint)i + 1);
+        g_assert_true(gtk_widget_get_mapped(GTK_WIDGET(popup)));
+        if (!i) {
+            g_assert_true(gtk_widget_get_mapped(GTK_WIDGET(list)));
+            g_assert_true(row == GTK_WIDGET(gtk_list_box_get_row_at_index(list, 0)));
+        }
+        gtk_menu_button_popdown(button);
+        while (gtk_widget_get_mapped(GTK_WIDGET(popup))) g_main_context_iteration(NULL, TRUE);
+    }
+}
+
+static void test_append_menus(void) { run_display_fixture(check_append_menus); }
+
 static void check_scroll_pages(GeezerApplication *app, GtkWindow *window)
 {
     GeezerController *controller = geezer_application_test_controller(app);
@@ -16332,6 +16366,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/local-find/sorted-grid-selection", test_local_find_sorted_grid_selection);
     g_test_add_func("/gui/scroll/departure", test_scroll_departure);
     g_test_add_func("/gui/scroll/pages", test_scroll_pages);
+    g_test_add_func("/gui/scroll/append-menus", test_append_menus);
     g_test_add_func("/gui/scroll/short", test_scroll_short);
     g_test_add_func("/gui/scroll/edited", test_scroll_edited);
     g_test_add_func("/gui/local-find/continuation", test_local_find_continuation);
