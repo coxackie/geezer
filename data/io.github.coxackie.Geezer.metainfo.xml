@@ -24,6 +24,16 @@
   <provides><binary>geezer</binary></provides>
   <supports><control>pointing</control><control>keyboard</control></supports>
   <releases>
+    <release version="0.1.2" date="2026-12-26" type="development">
+      <description>
+        <p>Sort search results, Related Artists and All Top Tracks by name,
+        or choose release date for tracks and albums.</p>
+        <p>Changing Shuffle or Repeat during startup no longer discards the
+        saved queue. Seeking at a track boundary now leaves the next track alone.</p>
+        <p>This update also improves account isolation, playlist editing,
+        browsing large collections and clearing upcoming Flow tracks.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-21" type="development">
       <description>
         <p>Geezer is now available as a Flatpak bundle from GitHub Releases.</p>
