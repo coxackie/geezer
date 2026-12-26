@@ -13,10 +13,11 @@ G_DECLARE_FINAL_TYPE(GeezerListening, geezer_listening, GEEZER, LISTENING, GObje
 
 /* Owner-main-context API. Signals: changed() for pending work, warning(string)
  * for a rate-limited, credential-safe sync failure. Neither controls audio. */
-GeezerListening *geezer_listening_new(const GeezerConfig *config);
-/* Opting out forgets the occurrence, drops queued reports and requests
+GeezerListening *geezer_listening_new(void);
+/* Supply the verified listener, not a pending selection. Opting out or losing
+ * the listener forgets the occurrence, drops queued reports and requests
  * cancellation of the active write. Opting back in applies at the next begin. */
-void geezer_listening_set_account(GeezerListening *self, const GeezerConfig *config);
+void geezer_listening_set_account(GeezerListening *self, const GeezerConfig *config, const gchar *id);
 /* Call after successful player_load, with its fresh measurement generation.
  * A track without a Deezer ID never creates a service event. */
 void geezer_listening_begin(GeezerListening *self, const GeezerTrack *track,

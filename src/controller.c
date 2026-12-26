@@ -334,7 +334,7 @@ static gboolean invalidate_account_views(GeezerController *self)
     clear_pending_read(self, &self->reads[PROFILE_LANE]);
     self->profile_privacy = GEEZER_PROFILE_UNKNOWN;
     self->profile_editable = self->profile_writing = FALSE;
-    gboolean cleared_page = self->search_playlists || !g_strcmp0(self->path, "/playlists") || library_kind(self->path) > 0;
+    gboolean cleared_page = self->search_playlists || !g_strcmp0(self->path, "/playlists") || library_kind(self->path) >= 0;
     ++self->browse_generation;
     cancel(&self->playlists_cancel);
     clear_pending_read(self, &self->reads[READ_PLAYLISTS]);
@@ -686,9 +686,26 @@ static GeezerTrack *resolve_input(const GeezerQueueItem *item)
     return input;
 }
 
+/* A transient profile failure can clear the active ID. Only the verified
+ * queue occurrence, never the configured selection, can authorize retry. */
+static Job *new_queue_job(GeezerController *self, JobKind kind, const GeezerQueueItem *item)
+{
+    gchar *owner = item ? ((const QueueItem *)item)->account_id : NULL;
+    if (!owner || (self->account_id && strcmp(self->account_id, owner))) return NULL;
+    Job *job = new_job(self, kind);
+    if (!job->account_id) job->account_id = g_ref_string_acquire(owner);
+    return job;
+}
+
 static void resolve_current(GeezerController *self, GeezerQueueItem *item, gboolean repeating)
 {
-    Job *job = new_job(self, JOB_RESOLVE);
+    Job *job = new_queue_job(self, JOB_RESOLVE, item);
+    if (!job) {
+        self->active = FALSE;
+        self->resume_serial = 0;
+        report(self, "Connect the original account to play this queue entry.");
+        return;
+    }
     job->repeating = repeating;
     job->generation = self->resolve_generation;
     job->serial = item->serial;
@@ -1042,7 +1059,7 @@ GeezerController *geezer_controller_new(const GeezerConfig *config, gboolean sil
     if (!self->player) { g_object_unref(self); return NULL; }
     geezer_player_set_equaliser(self->player, &config->equaliser);
     geezer_player_set_normalise_volume(self->player, config->normalise_volume);
-    self->listening = geezer_listening_new(config);
+    self->listening = geezer_listening_new();
     /* A windowless changed/error handler can release the application owner.
      * Keep the controller alive for each complete player/listening callback. */
     g_signal_connect_object(self->listening, "changed", G_CALLBACK(listening_changed), self, 0);
@@ -1302,15 +1319,11 @@ static void run_job(GTask *task, gpointer source, gpointer data, GCancellable *c
     Job *job = data;
     GError *error = NULL;
     GeezerService *service = g_steal_pointer(&job->service);
-    if (service && ((job->kind == JOB_BROWSE && geezer_service_account_id(service) &&
-                     g_strcmp0(job->account_id, geezer_service_account_id(service))) ||
-                    !geezer_service_rebind(service, job->config.arl, job->config.quality, cancellable)))
+    if (service && !geezer_service_rebind(service, job->config.arl, job->config.quality, job->account_id, cancellable))
         g_clear_pointer(&service, geezer_service_free);
-    if (!service) service = geezer_service_new(job->config.arl, job->config.quality, cancellable);
-    if (job->kind == JOB_BROWSE || job->kind == JOB_COLLECT)
-        geezer_service_set_history_listener(service, job->account_id);
+    if (!service) service = geezer_service_new(job->config.arl, job->config.quality, job->account_id, cancellable);
 #ifdef GEEZER_TESTING
-    if (job->test_transport)
+    if (service && job->test_transport)
         geezer_service_test_set_transport(service, job->test_transport, job->test_data);
 #endif
     gboolean ok = FALSE;
@@ -1388,11 +1401,6 @@ static void run_job(GTask *task, gpointer source, gpointer data, GCancellable *c
         job->listing.local_snapshot = snapshot;
         if (ok && job->listing.kind == GEEZER_ENTITY_ARTIST && job->listing.notice)
             job->artist_notice_length = strlen(job->listing.notice);
-        if (ok && (job->find_entries || library_kind(job->path) > 0) &&
-            g_strcmp0(job->account_id, geezer_service_account_id(service))) {
-            ok = FALSE;
-            g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot verify the saved library account");
-        }
         if (ok && job->restore && !playlists) ok = restore_remaining_pages(service, job, cancellable, &error);
         if (g_strcmp0(job->account_id, geezer_service_account_id(service))) {
             job->listing.playlist_owned = job->listing.playlist_foreign = FALSE;
@@ -1420,7 +1428,7 @@ static void run_job(GTask *task, gpointer source, gpointer data, GCancellable *c
     }
     if (ok && (job->kind == JOB_BROWSE || job->kind == JOB_RELEASES || job->kind == JOB_SUGGEST ||
                job->kind == JOB_HOME_DISCOVERY || job->kind == JOB_CREDITS) &&
-        geezer_service_rebind(service, job->config.arl, job->config.quality, NULL))
+        geezer_service_rebind(service, job->config.arl, job->config.quality, job->account_id, NULL))
         job->service = service;
     else geezer_service_free(service);
     if (ok) g_task_return_boolean(task, TRUE);
@@ -1645,13 +1653,7 @@ static gboolean collect_paths(GeezerService *service, Job *job,
                                GCancellable *cancellable, GError **error)
 {
     /* Verify the session before using its artist for an anonymous radio GET. */
-    if (job->excluded) {
-        if (!geezer_service_authenticate(service, NULL, error)) return FALSE;
-        if (g_strcmp0(job->account_id, geezer_service_account_id(service))) {
-            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The artist radio account changed.");
-            return FALSE;
-        }
-    }
+    if (job->excluded && !geezer_service_authenticate(service, NULL, error)) return FALSE;
     job->items = g_ptr_array_new_with_free_func(queue_item_free);
     g_autoptr(GPtrArray) batch = NULL;
     guint first = 0, span = 0;
@@ -1668,12 +1670,7 @@ static gboolean collect_paths(GeezerService *service, Job *job,
          * collection may contain any number of tracks, including none. */
         gpointer *tracks = span > 1 ? &batch->pdata[p - first] : batch->pdata;
         guint count = span > 1 ? 1 : batch->len;
-        const gchar *owner = geezer_service_account_id(service);
-        if (owner && job->account_id && strcmp(owner, job->account_id)) {
-            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The collection account changed.");
-            return FALSE;
-        }
-        if (!job->account_id && owner) job->account_id = g_ref_string_new(owner);
+
         /* Validate the clicked occurrence against the unfiltered provider prefix,
          * then map it to a queue index as eligible rows are appended. */
         if (job->selection_prefix) {
@@ -2337,10 +2334,19 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
                                 "The saved credential belongs to a different Deezer account.");
         }
         gboolean cleared_page = FALSE;
-        if (self->account_id && (!ok || strcmp(self->account_id, job->account_id))) {
-            if (self->waiting_next || (self->collecting && !self->queue->len))
-                self->active = self->paused = FALSE;
-            cancel_collections(self); /* Even an explicit job may carry the old album seed. */
+        const QueueItem *current = (const QueueItem *)geezer_controller_current(self);
+        /* Even with no active ID, a retry for the retained queue may already
+         * be collecting or resolving when a different listener verifies. */
+        gboolean wrong_owner = ok && current && g_strcmp0(current->account_id, job->account_id);
+        if (self->account_id ? !ok || strcmp(self->account_id, job->account_id) : wrong_owner) {
+            if (wrong_owner) {
+                stop_playback(self, TRUE);
+                if (!current_job(self, job)) { g_clear_error(&error); return; }
+            } else {
+                if (self->waiting_next || (self->collecting && !self->queue->len))
+                    self->active = self->paused = FALSE;
+                cancel_collections(self); /* Even an explicit job may carry the old album seed. */
+            }
             clear_heard(self);
             g_clear_pointer(&self->radio_artist, g_free);
             g_clear_pointer(&self->undo_artist, g_free);
@@ -2348,11 +2354,13 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
             cancel_continuation(self);
             clear_pending_read(self, &self->reads[READ_PAGE]);
             cleared_page = invalidate_account_views(self);
+            reset_favourites(self);
         }
         take_identity(self, ok ? g_steal_pointer(&job->account_id) : NULL,
             ok ? g_steal_pointer(&job->name) : NULL, ok ? g_steal_pointer(&job->account_art_uri) : NULL,
             job->quality_limits);
-        if (!ok) reset_favourites(self);
+        geezer_listening_set_account(self->listening, &self->config, self->account_id);
+        if (!current_job(self, job)) { g_clear_error(&error); return; }
         /* Listing observers must see the new identity even if Home is delayed. */
         if (cleared_page) {
             g_signal_emit(self, signals[LISTING_CHANGED], 0);
@@ -2631,7 +2639,7 @@ static void finish_job(GObject *source, GAsyncResult *result, gpointer unused)
      * the slot occupied throughout that delivery and recheck before reuse. */
     if (!self->shutting_down && job->account_generation == self->account_generation &&
         !g_cancellable_is_cancelled(job->cancel) &&
-        !g_strcmp0(job->config.arl, self->config.arl) && !lane->idle)
+        !g_strcmp0(job->account_id, self->account_id) && !g_strcmp0(job->config.arl, self->config.arl) && !lane->idle)
         lane->idle = g_steal_pointer(&job->service);
     /* Run job_free now, before admitting the next worker. */
     g_task_set_task_data(task, NULL, NULL);
@@ -2644,11 +2652,13 @@ static Job *new_job(GeezerController *self, JobKind kind)
 {
     Job *job = g_new0(Job, 1);
     job->kind = kind;
-    if ((kind == JOB_COLLECT || kind == JOB_BROWSE || kind == JOB_PLAYLISTS || kind == JOB_PROFILE ||
-         kind == JOB_HOME_DISCOVERY) && self->account_id)
-        job->account_id = g_ref_string_acquire(self->account_id);
     job->account_generation = self->account_generation;
-    if (kind != JOB_ARTIST_PANE && kind != JOB_HOME_ALBUMS) job->config.arl = g_strdup(self->config.arl);
+    if (kind != JOB_ARTIST_PANE && kind != JOB_HOME_ALBUMS) {
+        job->config.arl = g_strdup(self->config.arl);
+        /* Authentication discovers an identity; every other signed-in job
+         * must use the listener selected when it was submitted. */
+        if (kind != JOB_AUTH && self->account_id) job->account_id = g_ref_string_acquire(self->account_id);
+    }
     /* Capture the format even if playback must wait for a lane slot. Other
      * reads use the service default so a quality edit cannot spoil idle reuse. */
     if (kind == JOB_RESOLVE || kind == JOB_PREPARE)
@@ -2815,7 +2825,7 @@ static void run_playlist_job(GTask *task, gpointer source, gpointer data, GCance
     (void)source;
     PlaylistJob *job = data;
     if (g_task_return_error_if_cancelled(task)) return;
-    GeezerService *service = geezer_service_new(job->config.arl, NULL, cancellable);
+    GeezerService *service = geezer_service_new(job->config.arl, NULL, job->account_id, cancellable);
 #ifdef GEEZER_TESTING
     if (service && job->transport) geezer_service_test_set_transport(service, job->transport, job->transport_data);
 #endif
@@ -2846,6 +2856,8 @@ static const gchar *playlist_failure(const PlaylistJob *job, const GError *error
                 return "Deezer rejected the playlist change; refresh the playlist to check.";
             return "The playlist change could not be confirmed. Refresh the playlist to check.";
         }
+        if (!strcmp(reason, GEEZER_LISTENER_MISMATCH))
+            return "No change was sent. " GEEZER_LISTENER_MISMATCH " Reconnect your account before trying again.";
         if (!strcmp(reason, "Cannot verify the playlist account") || !strcmp(reason, "The playlist account has changed"))
             return "The playlist account could not be verified. Reconnect your account before trying again.";
         if (!strcmp(reason, "Cannot verify this playlist as an editable playlist you own"))
@@ -3056,6 +3068,7 @@ static FavouriteJob *new_favourite_job(GeezerController *self)
     job->account_generation = self->account_generation;
     job->generation = self->favourite_generation;
     job->config.arl = g_strdup(self->config.arl);
+    g_strlcpy(job->config.active_id, self->account_id, sizeof job->config.active_id);
 #ifdef GEEZER_TESTING
     job->test_favourite_options = self->test_favourite_options;
     job->test_transport = self->test_transport;
@@ -3092,7 +3105,7 @@ static void run_favourite_job(GTask *task, gpointer source, gpointer data,
     (void)source;
     FavouriteJob *job = data;
     GError *error = NULL;
-    GeezerService *service = geezer_service_new(job->config.arl, NULL, cancellable);
+    GeezerService *service = geezer_service_new(job->config.arl, NULL, job->config.active_id, cancellable);
 #ifdef GEEZER_TESTING
     if (service) geezer_service_test_write_options(service, job->test_favourite_options);
     if (service && job->test_transport)
@@ -3305,7 +3318,7 @@ void geezer_controller_set_send_listening_history(GeezerController *s, gboolean 
         if (s->shutting_down || account != s->account_generation) return;
     }
     s->config.disable_listening_history = !send;
-    geezer_listening_set_account(s->listening, &s->config);
+    geezer_listening_set_account(s->listening, &s->config, s->account_id);
 }
 void geezer_controller_set_queue_continuation(GeezerController *s, gboolean enabled)
 {
@@ -3592,7 +3605,7 @@ static void cancel_continuation(GeezerController *self)
 GeezerService *geezer_controller_account_service(GeezerController *self, const gchar *arl, GCancellable *cancel)
 {
     if (self->shutting_down) return NULL;
-    GeezerService *service = geezer_service_new(arl, NULL, cancel);
+    GeezerService *service = geezer_service_new(arl, NULL, NULL, cancel);
 #ifdef GEEZER_TESTING
     if (service && self->test_transport)
         geezer_service_test_set_transport(service, self->test_transport, self->test_data);
@@ -3645,7 +3658,7 @@ static void install_account(GeezerController *self, const GeezerConfig *config, 
         ++self->account_generation;
         /* Forget the occurrence before Stop can synchronously finish it. Even
          * identical credentials must not share reports across listeners. */
-        geezer_listening_set_account(self->listening, &(GeezerConfig){.disable_listening_history = TRUE});
+        geezer_listening_set_account(self->listening, &self->config, NULL);
         self->active = FALSE;
         stop_playback(self, TRUE);
         self->restore_blocked = self->session_committed = FALSE;
@@ -3677,7 +3690,7 @@ static void install_account(GeezerController *self, const GeezerConfig *config, 
     geezer_config_clear(&self->config);
     self->config = replacement;
     geezer_player_set_normalise_volume(self->player, replacement.normalise_volume);
-    if (replacement.arl && *replacement.arl) geezer_listening_set_account(self->listening, &self->config);
+    geezer_listening_set_account(self->listening, &self->config, self->account_id);
     --self->session_mutating;
     self->activating = FALSE;
 
@@ -4285,12 +4298,7 @@ static void select_index_at(GeezerController *self, guint index, gboolean active
     self->waiting_next = EOS_NONE;
     GeezerQueueItem *item = geezer_controller_current(self);
     if (!active) { changed(self); return; }
-    if (self->account_id && ((QueueItem *)item)->account_id &&
-        g_strcmp0(self->account_id, ((QueueItem *)item)->account_id)) {
-        self->active = FALSE;
-        self->resume_serial = 0;
-        report(self, "Connect the original account to play this queue entry.");
-    } else resolve_current(self, item, repeating);
+    resolve_current(self, item, repeating);
     changed(self);
 }
 

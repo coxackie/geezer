@@ -168,7 +168,8 @@ static Fixture *fixture_new_with_history(const gchar *arl, gboolean disabled)
     g_free(config.arl);
     config.arl = g_strdup(arl ? arl : "");
     config.disable_listening_history = disabled;
-    fixture->listening = geezer_listening_new(&config);
+    fixture->listening = geezer_listening_new();
+    geezer_listening_set_account(fixture->listening, &config, !arl ? NULL : !strcmp(arl, first_arl) ? "1" : "2");
     geezer_config_clear(&config);
     g_assert_nonnull(fixture->listening);
     geezer_listening_test_set_transport(fixture->listening, transport, fixture);
@@ -608,7 +609,7 @@ static void change_account(Fixture *fixture, const gchar *arl, const gchar *qual
     g_free(config.arl); config.arl = g_strdup(arl);
     g_free(config.quality); config.quality = g_strdup(quality);
     config.disable_listening_history = disabled;
-    geezer_listening_set_account(fixture->listening, &config);
+    geezer_listening_set_account(fixture->listening, &config, !strcmp(arl, first_arl) ? "1" : "2");
     geezer_config_clear(&config);
 }
 
@@ -639,6 +640,31 @@ static void test_account_isolation(void)
     g_assert_cmpuint(fixture->warnings, ==, 0); /* Obsolete failure is not new-account UI. */
     g_assert_cmpuint(fixture->ping[0], ==, 1);
     g_assert_cmpuint(fixture->ping[1], ==, 1);
+    fixture_free(fixture);
+}
+
+static void test_listener_mismatch(void)
+{
+    Fixture *fixture = fixture_new(first_arl);
+    begin(fixture, "700", "MP3_128", 1);
+    GeezerListeningSnapshot state = snapshot(1, 2000000);
+    geezer_listening_finish(fixture->listening, &state, FALSE);
+    drain(fixture);
+    g_assert_cmpuint(fixture->writes, ==, 2);
+    g_assert_cmpuint(fixture->auth[0], ==, 1);
+
+    /* Same credential, new selected listener. Neither the old cached session
+     * nor a fresh response for listener 1 may send listener 2's events. */
+    GeezerConfig other = {.active_id = "2", .arl = g_strdup(first_arl), .quality = g_strdup("MP3_128")};
+    geezer_listening_set_account(fixture->listening, &other, other.active_id);
+    geezer_config_clear(&other);
+    begin(fixture, "701", "MP3_128", 2);
+    state = snapshot(2, 2000000);
+    geezer_listening_finish(fixture->listening, &state, FALSE);
+    drain(fixture);
+    g_assert_cmpuint(fixture->writes, ==, 2);
+    g_assert_cmpuint(fixture->auth[0], ==, 3); /* One attempt per distinct event. */
+    g_assert_cmpuint(fixture->warnings, ==, 1);
     fixture_free(fixture);
 }
 
@@ -766,6 +792,7 @@ int main(int argc, char **argv)
     g_test_add_func("/listening/diagnostic-response-redaction", test_diagnostic_response_redaction);
     g_test_add_func("/listening/queue-bound", test_queue_bound);
     g_test_add_func("/listening/account-isolation", test_account_isolation);
+    g_test_add_func("/listening/listener-mismatch", test_listener_mismatch);
     g_test_add_func("/listening/same-account-quality", test_same_account_quality_keeps_work);
     g_test_add_func("/listening/disabled-startup", test_disabled_startup);
     g_test_add_func("/listening/toggle-with-held-write", test_toggle_with_held_write);

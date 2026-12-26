@@ -169,7 +169,7 @@ GPtrArray *geezer_lyrics_load(const GeezerTrack *t, GCancellable *cancel, GError
     if (duration < G_USEC_PER_SEC || duration > G_TIME_SPAN_HOUR) return NULL;
     g_autoptr(GeezerTrack) info = NULL;
     if (!has_metadata(t)) {
-        GeezerService *public = geezer_service_new(NULL, NULL, cancel);
+        GeezerService *public = geezer_service_new(NULL, NULL, NULL, cancel);
         info = geezer_service_public_recording(public, t->id, error);
         geezer_service_free(public);
         if (!has_metadata(info)) return NULL;

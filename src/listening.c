@@ -55,10 +55,11 @@ enum { CHANGED, WARNING, N_SIGNALS };
 static guint signals[N_SIGNALS];
 static void dispatch(GeezerListening *self);
 
-static ListenAccount *account_new(const GeezerConfig *config)
+static ListenAccount *account_new(const GeezerConfig *config, const gchar *id)
 {
     ListenAccount *account = g_new0(ListenAccount, 1);
     g_atomic_ref_count_init(&account->references);
+    g_strlcpy(account->config.active_id, id, sizeof account->config.active_id);
     account->config.arl = g_strdup(config->arl);
     account->config.quality = g_strdup(config->quality);
     account->cancel = g_cancellable_new();
@@ -129,8 +130,8 @@ static void run_job(GTask *task, gpointer source, gpointer data, GCancellable *c
         return;
     }
     if (!account->service) {
-        account->service = geezer_service_new(account->config.arl,
-                                              account->config.quality, cancellable);
+        account->service = geezer_service_new(account->config.arl, account->config.quality,
+                                              account->config.active_id, cancellable);
 #ifdef GEEZER_TESTING
         if (account->service && account->transport)
             geezer_service_test_set_transport(account->service,
@@ -281,21 +282,23 @@ void geezer_listening_finish(GeezerListening *self,
     occurrence_clear(&completed);
 }
 
-void geezer_listening_set_account(GeezerListening *self, const GeezerConfig *config)
+void geezer_listening_set_account(GeezerListening *self, const GeezerConfig *config, const gchar *id)
 {
     if (self->closed || !config) return;
     /* A quality change on the same account need not discard in-flight listens;
      * each occurrence already owns the actual resolved format. */
-    if (config->disable_listening_history) {
+    gboolean enabled = !config->disable_listening_history && geezer_canonical_id_valid(id);
+    if (!enabled) {
         if (!self->account) return;
-    } else if (self->account && !g_strcmp0(self->account->config.arl, config->arl)) return;
+    } else if (self->account && !strcmp(self->account->config.active_id, id) &&
+               !g_strcmp0(self->account->config.arl, config->arl)) return;
     ++self->revision;
     occurrence_clear(&self->occurrence);
     if (self->account) g_cancellable_cancel(self->account->cancel);
     g_queue_clear_full(&self->jobs, job_free);
     g_clear_pointer(&self->account, account_unref);
-    if (!config->disable_listening_history) {
-        self->account = account_new(config);
+    if (enabled) {
+        self->account = account_new(config, id);
 #ifdef GEEZER_TESTING
         self->account->transport = self->transport;
         self->account->transport_data = self->transport_data;
@@ -337,12 +340,8 @@ static void geezer_listening_class_init(GeezerListeningClass *klass)
 static void geezer_listening_init(GeezerListening *self)
 { g_queue_init(&self->jobs); }
 
-GeezerListening *geezer_listening_new(const GeezerConfig *config)
-{
-    GeezerListening *self = g_object_new(GEEZER_TYPE_LISTENING, NULL);
-    geezer_listening_set_account(self, config);
-    return self;
-}
+GeezerListening *geezer_listening_new(void)
+{ return g_object_new(GEEZER_TYPE_LISTENING, NULL); }
 
 #ifdef GEEZER_TESTING
 void geezer_listening_test_set_transport(GeezerListening *self,

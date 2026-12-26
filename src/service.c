@@ -57,7 +57,7 @@ struct _GeezerService {
     CURL *http;
     char *arl, *format;
     char cbc[17];
-    char history_listener[33];
+    char expected_id[33]; /* Immutable job owner; empty only for discovery or public reads. */
     char *session, *api_token, *license, *user_id, *loved_id, *display_name, *account_art_uri;
     bool authenticated, playlist_user_exact, playlist_account_exact;
     guint quality_limits;
@@ -259,17 +259,31 @@ gchar *geezer_service_favourite_path(const gchar *path)
     return NULL;
 }
 
+/* Flat album fields take precedence. Borrow nested metadata only if it
+ * doesn't identify a different album; a missing ID is not a contradiction. */
+static const cJSON *track_album(const cJSON *object)
+{
+    const cJSON *album = single_field(object, "album");
+    const cJSON *nested = single_field(album, "id");
+    if (!nested) return album;
+    char a[33], b[33];
+    const char *id = entity_id(single_field(object, "ALB_ID"), a);
+    const char *other = entity_id(nested, b);
+    if (*id && strcmp(id + strspn(id, "0"), other + strspn(other, "0"))) return NULL;
+    return album;
+}
+
 static char *album_path(const cJSON *object)
 {
-    char *path = entity_path("album", field(object, "ALB_ID"));
-    if (!path) path = entity_path("album", field(field(object, "album"), "id"));
+    char *path = entity_path("album", single_field(object, "ALB_ID"));
+    if (!path) path = entity_path("album", single_field(track_album(object), "id"));
     return path;
 }
 
 static const char *track_album_title(const cJSON *object)
 {
     const char *title = string(field(object, "ALB_TITLE"));
-    return *title ? title : string(field(field(object, "album"), "title"));
+    return *title ? title : string(field(track_album(object), "title"));
 }
 
 static size_t receive(char *data, size_t size, size_t count, void *userdata)
@@ -435,15 +449,19 @@ static int request(GeezerService *client, const char *url, const char *json,
 
 static const char *const track_count_keys[] = {"NB_SONG", "NB_SONGS", "NB_TRAK", "nb_tracks", NULL};
 
-enum wire_check { WIRE_IDS, WIRE_ALBUM_IDS, WIRE_STRINGS };
+enum wire_check { WIRE_IDS, WIRE_ALBUM_IDS, WIRE_STRINGS, WIRE_LISTENER, WIRE_SONG,
+                  WIRE_SAVED_ALBUMS, WIRE_SAVED_ARTISTS };
 
 /* cJSON strings end at decoded NUL and its numbers have already rounded to
  * double. Check those lossy spellings before using a gateway reply as edit
  * evidence. This is not a second JSON parser: cJSON validates the document.
  * Quoted decimal IDs stay strings; unrelated fractional metadata stays valid. */
-static bool wire_exact(char *text, size_t length, bool *kid_exact, enum wire_check check)
+static bool wire_exact(char *text, size_t length, bool *kid_exact, enum wire_check check,
+                       bool *metadata_exact)
 {
+    const char *metadata_text = NULL;
     bool album_ids = check == WIRE_ALBUM_IDS;
+    const char *loved_string = NULL;
     static const char *const numbers[] = {"TYPE", "id", "USER_ID", "LOVEDTRACKS_ID", "PARENT_USER_ID",
         "PLAYLIST_ID", "PARENT_PLAYLIST_ID", "SNG_ID", "CREATOR_ID", "OWNER_ID", "creator_id", "owner_id", "user_id",
         "start", "count", "filtered_count", "total", "TOTAL", "results", NULL};
@@ -456,8 +474,11 @@ static bool wire_exact(char *text, size_t length, bool *kid_exact, enum wire_che
         while (*p && *p != '"') {
             if (*p++ != '\\') continue;
             escaped = true;
-            if (!*p || (*p == 'u' && (strspn(p + 1, "0123456789abcdefABCDEF") < 4 ||
-                                      !strncmp(p + 1, "0000", 4)))) return false;
+            if (!*p || (*p == 'u' && strspn(p + 1, "0123456789abcdefABCDEF") < 4)) return false;
+            if (*p == 'u' && !strncmp(p + 1, "0000", 4) && key != loved_string) {
+                if (key != metadata_text) return false;
+                *metadata_exact = false;
+            }
             ++p;
         }
         if (!*p) return false;
@@ -467,6 +488,21 @@ static bool wire_exact(char *text, size_t length, bool *kid_exact, enum wire_che
         while (*v && (unsigned char)*v <= ' ') ++v;
         if (*v++ != ':') continue;
         while (*v && (unsigned char)*v <= ' ') ++v;
+        if (check == WIRE_LISTENER && !escaped) {
+            /* A truncated Loved ID disables dependent operations, not login. */
+            *quote = '\0';
+            if (*v == '"' && !strcmp(key, "LOVEDTRACKS_ID")) loved_string = v + 1;
+            bool listener_id = !strcmp(key, "USER_ID") || !strcmp(key, "id");
+            *quote = '"';
+            if (!listener_id) continue;
+        }
+        /* Lossy song metadata disables recording verification, but only
+         * intact keys and IDs can establish a match. */
+        if (check == WIRE_SONG && *v == '"' && !escaped) {
+            *quote = '\0';
+            if (strcmp(key, "SNG_ID") && strcmp(key, "id")) metadata_text = v + 1;
+            *quote = '"';
+        }
         if (!g_ascii_isdigit(*v) && *v != '-') continue;
         const char *digits = v + (*v == '-');
         size_t n = strspn(digits, "0123456789");
@@ -478,7 +514,9 @@ static bool wire_exact(char *text, size_t length, bool *kid_exact, enum wire_che
         *quote = '\0';
         /* A lossy child flag denies editing, not a verified privacy read. */
         if (kid_exact && !strcmp(key, "IS_KID")) *kid_exact = false;
-        bool needs_exact = escaped || (album_ids ? !strcmp(key, "id") : kid_exact ? g_strv_contains(privacy_numbers, key) :
+        bool needs_exact = escaped || (check == WIRE_SAVED_ALBUMS && !strcmp(key, "ALB_ID")) ||
+            (check == WIRE_SAVED_ARTISTS && !strcmp(key, "ART_ID")) ||
+            (album_ids ? !strcmp(key, "id") : kid_exact ? g_strv_contains(privacy_numbers, key) :
             (g_strv_contains(numbers, key) || g_strv_contains(track_count_keys, key)));
         *quote = '"';
         if (needs_exact && album_ids) {
@@ -508,7 +546,23 @@ static cJSON *request_json_checked(GeezerService *client, const char *url,
     cJSON_free(json);
     if (result < 0)
         return NULL;
-    if (exact) *exact = wire_exact((char *)buffer, length, kid_exact, check);
+    if (exact) {
+        bool metadata_exact = true;
+        enum wire_check strict = check == WIRE_LISTENER ? WIRE_IDS : check;
+        *exact = wire_exact((char *)buffer, length, kid_exact, strict, &metadata_exact);
+        if (!*exact && check == WIRE_LISTENER &&
+            !wire_exact((char *)buffer, length, NULL, WIRE_LISTENER, &metadata_exact)) {
+            free(buffer);
+            fail(client, "Cannot verify the Deezer listener");
+            return NULL;
+        }
+        if (check == WIRE_SONG && !*exact) {
+            free(buffer);
+            fail(client, "Deezer returned ambiguous track metadata");
+            return NULL;
+        }
+        *exact &= metadata_exact;
+    }
     cJSON *document = geezer_json_parse_document((char *)buffer, length + 1);
     free(buffer);
     if (!document)
@@ -550,7 +604,15 @@ static cJSON *gateway_with_token(GeezerService *client, const char *method, cons
         return NULL;
     }
     /* Home card identities are strings; unrelated cards need no numeric checks. */
-    enum wire_check check = !strcmp(method, "page.get") ? WIRE_STRINGS : WIRE_IDS;
+    enum wire_check check = WIRE_IDS;
+    if (!strcmp(method, "page.get")) check = WIRE_STRINGS;
+    else if (!kid_exact && !strcmp(method, "deezer.getUserData")) check = WIRE_LISTENER;
+    else if (!strcmp(method, "song.getListData")) check = WIRE_SONG;
+    else if (!strcmp(method, "deezer.pageProfile")) {
+        const char *tab = string(field(body, "tab"));
+        if (!strcmp(tab, "albums")) check = WIRE_SAVED_ALBUMS;
+        if (!strcmp(tab, "artists")) check = WIRE_SAVED_ARTISTS;
+    }
     cJSON *document = request_json_checked(client, url, body, cookie, NULL, NULL, 0, exact, kid_exact, check);
     free(url); free(cookie);
     if (!document)
@@ -587,8 +649,9 @@ static cJSON *gateway(GeezerService *client, const char *method, const cJSON *bo
 }
 
 GeezerService *geezer_service_new(const char *arl, const char *format,
-                                 GCancellable *cancel)
+                                 const char *expected_id, GCancellable *cancel)
 {
+    if (expected_id && !geezer_canonical_id_valid(expected_id)) return NULL;
     if (arl && *arl && !geezer_config_valid_arl(arl)) return NULL;
     if (!format || !*format)
         format = "MP3_128";
@@ -598,6 +661,7 @@ GeezerService *geezer_service_new(const char *arl, const char *format,
     if (!client)
         return NULL;
     client->http = curl_easy_init();
+    if (expected_id) g_strlcpy(client->expected_id, expected_id, sizeof client->expected_id);
     client->arl = strdup(arl ? arl : "");
     client->format = strdup(format);
     client->cancel = cancel ? g_object_ref(cancel) : NULL;
@@ -624,22 +688,17 @@ void geezer_service_free(GeezerService *client)
 }
 
 gboolean geezer_service_rebind(GeezerService *client, const gchar *arl,
-                               const gchar *quality, GCancellable *cancellable)
+                               const gchar *quality, const gchar *expected_id, GCancellable *cancellable)
 {
     if (!client) return FALSE;
     if (cancelled(client) || (cancellable && g_cancellable_is_cancelled(cancellable)))
         client->reuse_failed = true;
     if (client->reuse_failed || strcmp(client->arl, arl ? arl : "") ||
+        g_strcmp0(*client->expected_id ? client->expected_id : NULL, expected_id) ||
         strcmp(client->format, quality && *quality ? quality : "MP3_128")) return FALSE;
     g_set_object(&client->cancel, cancellable);
     client->collect_album_us = 0;
-    client->history_listener[0] = '\0';
     return TRUE;
-}
-
-void geezer_service_set_history_listener(GeezerService *service, const char *id)
-{
-    if (service) g_strlcpy(service->history_listener, geezer_canonical_id_valid(id) ? id : "", sizeof service->history_listener);
 }
 
 #ifdef GEEZER_TESTING
@@ -710,13 +769,21 @@ static cJSON *get_user_data(GeezerService *client)
     cJSON *document = request_user_data(client, &exact, NULL);
     const cJSON *user = single_field(single_field(document, "results"), "USER");
     const cJSON *id = single_field(user, "USER_ID"), *loved = single_field(user, "LOVEDTRACKS_ID");
-    /* Playlist authorization is stricter than ordinary login. Never round an
-     * ambiguous loved ID into a different (apparently editable) playlist. */
     char buf[33], alt[33];
     const char *user_id = entity_id(id, buf);
     const cJSON *alias = single_field(user, "id");
-    client->playlist_user_exact = exact && *user_id && (!alias || !strcmp(user_id, decimal_id(alias, alt)));
-    client->playlist_account_exact = client->playlist_user_exact && *user_id != '0' && *decimal_id(loved, buf);
+    const char *other = alias ? entity_id(alias, alt) : user_id;
+    client->playlist_user_exact = client->playlist_account_exact = false;
+    if (!document) return NULL;
+    if (!*user_id || strcmp(user_id + strspn(user_id, "0"), other + strspn(other, "0"))) {
+        cJSON_Delete(document);
+        fail(client, "Deezer rejected the ARL or returned an incomplete session");
+        return NULL;
+    }
+    /* Padding is harmless for login, but both supplied listener IDs must
+     * already be canonical for playlist authorization. */
+    client->playlist_user_exact = gateway_error_clear(document);
+    client->playlist_account_exact = exact && *user_id != '0' && *other != '0' && *decimal_id(loved, alt);
     return document;
 }
 
@@ -735,22 +802,28 @@ static int start_session(GeezerService *client)
     return 0;
 }
 
-static int service_client_auth(GeezerService *client)
+static int authenticate(GeezerService *client)
 {
     if (client->authenticated) return 0;
     if (start_session(client) < 0) return -1;
     cJSON *document = get_user_data(client);
     if (!document)
         return -1;
-    const cJSON *results = field(document, "results");
-    const cJSON *user = field(results, "USER");
+    const cJSON *results = single_field(document, "results");
+    const cJSON *user = single_field(results, "USER");
+    char buf[33];
+    const char *id = entity_id(single_field(user, "USER_ID"), buf);
+    id += strspn(id, "0");
+    if (*client->expected_id && strcmp(client->expected_id, id)) {
+        cJSON_Delete(document);
+        return fail(client, GEEZER_LISTENER_MISMATCH);
+    }
     const cJSON *options = field(user, "OPTIONS");
     free(client->api_token); free(client->license); free(client->user_id); free(client->loved_id);
-    client->api_token = value_string(field(results, "checkForm"));
+    client->api_token = value_string(single_field(results, "checkForm"));
     client->license = value_string(field(options, "license_token"));
-    const cJSON *user_id = field(user, "USER_ID");
-    client->user_id = value_string(inexact_numeric_id(user_id) ? NULL : user_id);
-    client->loved_id = value_string(field(user, "LOVEDTRACKS_ID"));
+    client->user_id = strdup(id);
+    client->loved_id = value_string(client->playlist_account_exact ? single_field(user, "LOVEDTRACKS_ID") : NULL);
     free(client->display_name);
     const char *name = string(field(user, "BLOG_NAME"));
     if (!*name) name = string(field(user, "USER_NAME"));
@@ -763,12 +836,19 @@ static int service_client_auth(GeezerService *client)
     cJSON_Delete(document);
     if (!client->api_token || !client->license || !client->user_id || !client->loved_id || !client->display_name)
         return fail(client, "out of memory");
-    if (!*client->api_token || !geezer_canonical_id_valid(client->user_id + strspn(client->user_id, "0")))
+    if (!*client->api_token)
         return fail(client, "Deezer rejected the ARL or returned an incomplete session");
     if (cancelled(client)) return fail(client, "request cancelled");
     client->quality_limits = limits;
     client->authenticated = true;
     return 0;
+}
+
+/* Discovery never authorizes a dependent request, even on a cached handle. */
+static int service_client_auth(GeezerService *client)
+{
+    if (!*client->expected_id) return fail(client, "A verified account ID is required");
+    return authenticate(client);
 }
 
 static int service_client_ensure_key(GeezerService *client)
@@ -1012,6 +1092,8 @@ static int track_from_json(GeezerService *client, const cJSON *object, bool publ
     return 0;
 }
 
+static const char *record_id(const cJSON *object, const char *key, char buf[33]);
+
 static cJSON *track_list(GeezerService *client, const char *ids, bool *exact)
 {
     cJSON *body = cJSON_CreateObject();
@@ -1055,14 +1137,29 @@ static cJSON *track_list(GeezerService *client, const char *ids, bool *exact)
             }
         }
     }
-    cJSON *document = gateway_checked(client, "song.getListData", body, exact);
+    bool single = !strchr(ids, ',');
+    bool metadata_exact;
+    cJSON *document = gateway_checked(client, "song.getListData", body, &metadata_exact);
+    if (exact) *exact = metadata_exact;
     cJSON_Delete(body);
     if (!document) return NULL;
-    const cJSON *data = field(field(document, "results"), "data");
+    const cJSON *data = single_field(single_field(document, "results"), "data");
     if (!cJSON_IsArray(data) || !data->child) {
         cJSON_Delete(document);
         fail(client, "song.getListData returned no track data");
         return NULL;
+    }
+    /* Match the catalogue selection before slicing, publishing or resolving.
+     * Only a nested FALLBACK may subsequently change the recording ID. */
+    if (single) {
+        const char *expected = ids + strspn(ids, "0");
+        char buf[33];
+        if (!*expected || !gateway_error_clear(document) || data->child->next ||
+            strcmp(expected, record_id(data->child, "SNG_ID", buf))) {
+            cJSON_Delete(document);
+            fail(client, "Deezer returned incomplete or inconsistent track metadata");
+            return NULL;
+        }
     }
     return document;
 }
@@ -1125,7 +1222,7 @@ static int service_resolve(GeezerService *client, const char *id, GeezerTrack *o
     /* A partial FALLBACK can split the token and ID across recordings. Only
      * trust the token owner's metadata if its ID matches and no text was lost. */
     if (exact && fallback == single_field(track, "FALLBACK") && *string(single_field(recording, "TRACK_TOKEN")) &&
-        !strcmp(out->id, track_id(recording, false, buf))) {
+        !strcmp(out->id, record_id(recording, "SNG_ID", buf))) {
         out->normalise_db = recording_normalise_db(recording);
         out->recording_verified = TRUE;
         const gchar *version = string(single_field(recording, "VERSION"));
@@ -1358,7 +1455,7 @@ static int request_recents_page(GeezerService *client, size_t offset, struct pag
         return page->document ? 0 : fail(client, "out of memory");
     }
     if (service_client_auth(client) < 0) return -1;
-    if (!geezer_service_playlist_user_matches(client, client->history_listener))
+    if (!geezer_service_playlist_user_matches(client, client->expected_id))
         return fail(client, "Cannot verify the listening history account");
     cJSON *body = cJSON_CreateObject();
     if (!body || !cJSON_AddNumberToObject(body, "nb", GEEZER_RECENTS_MAX_ITEMS)) {
@@ -1450,7 +1547,7 @@ static int request_page(GeezerService *client, const struct route *route,
         const cJSON *item;
         cJSON_ArrayForEach(item, page->array) {
             char buf[33];
-            if (++page->total > MAX_TRACKS || !*track_id(item, false, buf)) {
+            if (++page->total > MAX_TRACKS || !*record_id(item, "SNG_ID", buf)) {
                 cJSON_Delete(page->document);
                 return fail(client, "invalid track list");
             }
@@ -1485,6 +1582,8 @@ static int request_page(GeezerService *client, const struct route *route,
         public_url = format_string("https://api.deezer.com/artist/%s/radio?limit=%zu", id, MIN(limit, PAGE_SIZE));
     } else {
         if (service_client_auth(client) < 0) return -1;
+        if (!strcmp(kind, "loved") && !client->playlist_account_exact)
+            return fail(client, "Cannot verify the Saved Tracks playlist");
         body = cJSON_CreateObject();
         if (!body) goto memory;
         if (!strcmp(kind, "loved")) {
@@ -1575,8 +1674,13 @@ static int request_page(GeezerService *client, const struct route *route,
     if (!page->document)
         return -1;
     cJSON *results = method ? field(page->document, "results") : page->document;
-    if (!strcmp(array_path, "artists") || !strcmp(array_path, "albums"))
+    if (!strcmp(array_path, "artists") || !strcmp(array_path, "albums")) {
+        if (!profile_matches(client, results)) {
+            cJSON_Delete(page->document);
+            return fail(client, "Deezer returned a different favourites profile");
+        }
         results = field(field(results, "TAB"), array_path);
+    }
     if (!strcmp(kind, "smart")) {
         const cJSON *data = single_field(results, "DATA");
         results = field(results, "SONGS");
@@ -1635,6 +1739,7 @@ static int favourite_category(GeezerService *client, const struct favourite_kind
     g_strlcpy(route.kind, kind->route, sizeof route.kind);
     size_t offset = 0;
     gint64 expected_total = -1;
+    bool promised = false;
     for (;;) {
         struct page page;
         bool exact = false;
@@ -1643,7 +1748,7 @@ static int favourite_category(GeezerService *client, const struct favourite_kind
         size_t count = (size_t)cJSON_GetArraySize(page.array);
         enum saved_extent extent = exact ?
             saved_page_extent(&page, kind->route, offset, count, &expected_total) : SAVED_INVALID;
-        if (extent == SAVED_INVALID)
+        if (extent == SAVED_INVALID || (promised && !count))
             result = fail(client, "Deezer returned an incomplete or inconsistent favourites list");
         else if (expected_total > GEEZER_FAVOURITES_MAX_ITEMS || count > GEEZER_FAVOURITES_MAX_ITEMS - *raw_count)
             result = fail(client, "Favourites exceed the %u-entry limit", GEEZER_FAVOURITES_MAX_ITEMS);
@@ -1651,16 +1756,16 @@ static int favourite_category(GeezerService *client, const struct favourite_kind
         if (!result) {
             const cJSON *item;
             cJSON_ArrayForEach(item, page.array) {
-                const cJSON *id = field(item, kind->id_key);
-                if (!id) id = field(item, "id");
-                char *raw_path = entity_path(kind->kind, id);
-                gchar *path = geezer_service_favourite_path(raw_path);
-                free(raw_path);
-                if (!path) {
+                const cJSON *primary = single_field(item, kind->id_key), *alias = single_field(item, "id");
+                char buf[33], alt[33];
+                const char *id = entity_id(primary ? primary : alias, buf);
+                id += strspn(id, "0");
+                const char *other = primary && alias ? entity_id(alias, alt) : id;
+                if (!*id || strcmp(id, other + strspn(other, "0"))) {
                     result = fail(client, "Deezer returned an invalid favourite identity");
                     break;
                 }
-                g_hash_table_add(paths, path);
+                g_hash_table_add(paths, g_strdup_printf("/%s/%s", kind->kind, id));
             }
         }
         cJSON_Delete(page.document);
@@ -1670,6 +1775,7 @@ static int favourite_category(GeezerService *client, const struct favourite_kind
             return fail(client, "Deezer favourites pagination did not advance");
         *raw_count += count;
         offset += count;
+        promised = extent == SAVED_MORE;
         if (extent == SAVED_END || (extent == SAVED_UNKNOWN && count < PAGE_SIZE)) return 0;
     }
 }
@@ -1982,7 +2088,7 @@ static char *entry_artwork(const cJSON *object, enum item_kind kind)
     if (image_category(category) && geezer_image_id_valid(hash))
         return format_image_url(category, hash, 128);
     /* Album pictures in public track objects are nested under album. */
-    const cJSON *picture = kind == ITEM_TRACK ? field(object, "album") : object;
+    const cJSON *picture = kind == ITEM_TRACK ? track_album(object) : object;
     const char *cover_keys[] = {"cover_medium", "cover_small", "cover_big", "cover_xl", "cover"};
     const char *picture_keys[] = {"picture_medium", "picture_small", "picture_big", "picture_xl", "picture"};
     const char *const *keys = kind == ITEM_TRACK || kind == ITEM_ALBUM ? cover_keys : picture_keys;
@@ -3339,7 +3445,7 @@ gboolean geezer_service_authenticate(GeezerService *service, gchar **display_nam
 {
     if (display_name) *display_name = NULL;
     if (!begin_operation(service, error)) return FALSE;
-    if (service_client_auth(service) < 0) return operation_failed(service, error);
+    if (authenticate(service) < 0) return operation_failed(service, error);
     if (cancelled(service)) return operation_failed(service, error);
     if (display_name) *display_name = g_strdup(service->display_name);
     return TRUE;
@@ -3352,7 +3458,7 @@ const gchar *geezer_service_account_art_uri(GeezerService *service)
 
 const gchar *geezer_service_account_id(GeezerService *service)
 {
-    return service && service->authenticated ? service->user_id + strspn(service->user_id, "0") : NULL;
+    return service && service->authenticated ? service->user_id : NULL;
 }
 
 guint geezer_service_quality_limits(GeezerService *service)
@@ -3690,7 +3796,7 @@ gboolean geezer_service_profile_privacy(GeezerService *service, const gchar *exp
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid profile privacy request");
         return FALSE;
     }
-    if (service->authenticated && strcmp(service->user_id, expected_user_id)) {
+    if (strcmp(service->expected_id, expected_user_id)) {
         fail(service, "The profile privacy account has changed");
         return operation_failed(service, error);
     }
@@ -4393,7 +4499,7 @@ GPtrArray *geezer_service_collect_tracks(GeezerService *service, const gchar *co
     cJSON_ArrayForEach(row, data) {
         char buf[33];
         gpointer key, previous;
-        if (!g_hash_table_lookup_extended(rows, track_id(row, false, buf), &key, &previous) || previous) goto invalid;
+        if (!g_hash_table_lookup_extended(rows, record_id(row, "SNG_ID", buf), &key, &previous) || previous) goto invalid;
         g_hash_table_insert(rows, key, row);
     }
     tracks = g_ptr_array_new_full(count, (GDestroyNotify)geezer_track_free);

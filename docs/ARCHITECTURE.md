@@ -123,7 +123,10 @@ admitted slot plus its pending replacement. Home album enrichment and on-demand
 track credits each have one slot and one pending replacement, independent of
 page navigation and playback. Page, suggestion and credits lanes may keep
 one eligible idle service handle each. Handles are reused
-exclusively; cancellation, failure or account changes prevent reuse.
+exclusively; cancellation, failure or account changes prevent reuse. Each
+account-bound job carries the expected listener ID. Verify it before dependent
+requests, not just when delivering results. Discovery and anonymous catalogue
+reads do not authorise account operations.
 
 Explicit queue batches keep their FIFO order. Each accepted tracked batch gets
 one completion, even if cancelled before admission; otherwise a caller can wait
@@ -527,8 +530,8 @@ any retained entry is rejected rather than deduplicated into a guessed offset.
 ### Home, Recents and optional metadata
 
 Before requesting listening history for Home or Recents, the worker checks
-that its verified account matches the listener captured by the job. Rebinding
-clears that selection. A missing or mismatched listener prevents the request:
+that its verified account matches the listener captured by the job. Reuse
+requires the same listener. A missing or mismatched listener prevents the request:
 Home shows its unavailable-history notice and Recents reports an error.
 Playing a displayed Recents row uses its snapshot; collection-level Play and
 Append request fresh history and require the same check.

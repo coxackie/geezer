@@ -31,6 +31,9 @@ gboolean geezer_service_artist_releases(GeezerService *service, const gchar *art
 GPtrArray *geezer_service_collect_tracks(GeezerService *service, const gchar *const *ids,
                                         guint count, GError **error);
 
+#define GEEZER_LISTENER_MISMATCH "The credential belongs to a different Deezer account."
+
+
 /* Only fixture builds can replace HTTPS transport. No production override. */
 #ifdef GEEZER_TESTING
 #include <curl/curl.h>

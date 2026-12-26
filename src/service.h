@@ -23,12 +23,14 @@ typedef struct {
 } GeezerListenReport;
 
 /* Blocking methods: use on a worker with exclusive ownership. Inputs are
- * copied, cancellable is referenced. No GUI or playback dependency. */
+ * copied, cancellable is referenced. Supply the verified canonical listener
+ * for every signed-in job. NULL allows only anonymous reads and explicit
+ * identity discovery via geezer_service_authenticate(), not account work. */
 GeezerService *geezer_service_new(const gchar *arl, const gchar *quality,
-                                GCancellable *cancellable);
+                                 const gchar *expected_id, GCancellable *cancellable);
 void geezer_service_free(GeezerService *service);
 /* Between completed jobs only: keep the session/connection cache for the same
- * immutable account and quality, and replace its cancellable. NULL detaches a
+ * credential, listener and quality, and replace its cancellable. NULL detaches a
  * completed job's cancellable. Any observed cancellation or operation/transport
  * failure (even a tolerated partial failure) makes the client ineligible,
  * except independent anonymous album-card lookups for Saved Albums and Home,
@@ -36,9 +38,7 @@ void geezer_service_free(GeezerService *service);
  * FALSE means discard it; this never retries or repairs a failed operation.
  * The caller must not access a client concurrently or reset its cancellable. */
 gboolean geezer_service_rebind(GeezerService *service, const gchar *arl,
-                               const gchar *quality, GCancellable *cancellable);
-/* History reads require this job's selected listener. Rebinding clears it. */
-void geezer_service_set_history_listener(GeezerService *service, const gchar *id);
+                               const gchar *quality, const gchar *expected_id, GCancellable *cancellable);
 gboolean geezer_service_authenticate(GeezerService *service, gchar **display_name,
                                      GError **error);
 /* Borrowed public thumbnail URI from the authenticated profile, or NULL.

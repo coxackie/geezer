@@ -856,7 +856,7 @@ static int transport(void *userdata, const char *url, const char *json,
         gint read = 1 + g_atomic_int_add(&fixture->track_reads, 1);
         key = g_strdup_printf("tracks:%d", read);
         if (read == g_atomic_int_get(&fixture->bad_track_read))
-            reply = g_strdup("{\"results\":{\"data\":[{\"SNG_ID\":999999}]}}");
+            reply = track_page("Unexpected recording"); /* Playable, but not the requested catalogue ID. */
     } else if (strstr(url, "method=deezer.getUserData")) key = g_strdup_printf("auth:%u", account);
     else if (strstr(url, "https://media.deezer.com/v1/get_url")) {
         g_assert_cmpstr(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(body, "license_token")), ==, "synthetic-license");
@@ -4116,6 +4116,25 @@ static void test_queue_mixed_tracks(void)
     fixture_clear(&f);
 }
 
+static void test_single_track_substitution(gconstpointer open)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    guint64 revision = geezer_controller_queue_revision(c);
+    g_atomic_int_set(&f.bad_track_read, 1);
+    const gchar *paths[] = {"/track/17"};
+    if (open) g_assert_true(geezer_controller_open_uri(c, "https://www.deezer.com/track/17"));
+    else g_assert_true(geezer_controller_queue_paths(c, paths, 1, GEEZER_QUEUE_NEXT));
+    WAIT_UNTIL(!geezer_controller_loading(c));
+    g_assert_cmpuint(geezer_controller_queue(c)->len, ==, 0);
+    g_assert_cmpuint(geezer_controller_queue_revision(c), ==, revision);
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_cmpint(g_atomic_int_get(&f.track_reads), ==, 1);
+    g_assert_cmpuint(media_calls(&f), ==, 0);
+    fixture_clear(&f);
+}
+
 static void test_queue_track_batch_failure(gconstpointer data)
 {
     gboolean cancel = GPOINTER_TO_INT(data);
@@ -5542,9 +5561,13 @@ static void test_manage_search_identity(void)
     geezer_controller_browse(c, "/search/track?q=hold", FALSE);
     WAIT_UNTIL(gate_entered(&f, busy));
     g_mutex_lock(&f.mutex); f.verified_id_override = 44; g_mutex_unlock(&f.mutex);
-    browse(&f, "/search/playlist?q=follow-cards", FALSE);
-    g_assert_false(geezer_controller_listing(c)->entries[0].playlist_followable);
-    g_assert_cmpint(geezer_controller_playlist_follow_state(c, foreign), ==, GEEZER_FAVOURITE_UNKNOWN);
+    guint searches = search_calls(&f);
+    geezer_controller_browse(c, "/search/playlist?q=follow-cards", FALSE);
+    WAIT_UNTIL(!geezer_controller_browsing(c));
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_cmpuint(search_calls(&f), ==, searches);
+    g_assert_cmpstr(geezer_controller_path(c), ==, "/playlists");
+    f.errors = 0;
     gate_release(&f, busy);
     WAIT_UNTIL(!read_admitted(c, GEEZER_TEST_READ_PAGE));
     g_mutex_lock(&f.mutex); f.verified_id_override = 42; g_mutex_unlock(&f.mutex);
@@ -6152,7 +6175,7 @@ static void test_playlist_fallback_wrong_user(void)
     g_mutex_unlock(&f.mutex);
     gate_release(&f, strict);
     WAIT_UNTIL(!geezer_controller_browsing(f.controller));
-    g_assert_cmpstr(f.last_error, ==, "Cannot verify the playlist account");
+    g_assert_nonnull(strstr(f.last_error, "different Deezer account"));
     g_assert_cmpuint(f.browse_menu_reads, ==, 0);
     g_assert_null(geezer_controller_playlists(f.controller));
     g_assert_cmpstr(geezer_controller_path(f.controller), ==, "/");
@@ -6246,6 +6269,24 @@ static void test_playlists_navigation(void)
     WAIT_UNTIL(f.publications == 3);
     g_assert_cmpstr(geezer_controller_path(c), ==, "/playlist/12");
     fixture_clear(&f);
+}
+
+static void test_playlist_listener_mismatch(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    observe_playlist_jobs(&f);
+    GeezerController *c = f.controller;
+    browse(&f, "/playlist/12", FALSE);
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    f.expected_playlist_reason = "No change was sent. The credential belongs to a different Deezer account.";
+    g_assert_true(geezer_controller_edit_playlist_track(c, "/playlist/12", "/track/101", TRUE));
+    WAIT_UNTIL(f.playlist_errors == 1);
+    g_assert_false(geezer_controller_listing(c)->edited);
+    g_assert_true(geezer_controller_create_playlist(c, "New", NULL, GEEZER_PLAYLIST_PRIVATE, NULL));
+    WAIT_UNTIL(f.playlist_errors == 2);
+    fixture_clear(&f);
+    g_assert_cmpuint(f.playlist_writes, ==, 0);
 }
 
 static void test_playlist_error_reasons(void)
@@ -6684,13 +6725,13 @@ static void test_favourites_failures_and_resync(void)
     fixture_clear(&fixture);
 }
 
-static void test_favourites_account_isolation(void)
+static void test_favourites_account_isolation(gconstpointer verifying)
 {
     Fixture fixture;
     fixture_init(&fixture, TRUE);
     GeezerController *controller = fixture.controller;
     remote_favourite(&fixture, 1, "/artist/301", TRUE);
-    guint held = gate_add(&fixture, "favourite-write:/track/101");
+    guint held = gate_add(&fixture, verifying ? "auth:0" : "favourite-write:/track/101");
     g_assert_true(geezer_controller_set_favourite(controller, "/track/101", TRUE));
     WAIT_UNTIL(gate_entered(&fixture, held));
     g_assert_true(geezer_controller_set_favourite(controller, "/album/201", TRUE));
@@ -6707,9 +6748,10 @@ static void test_favourites_account_isolation(void)
     g_assert_cmpint(geezer_controller_favourite_state(controller, "/track/101"), ==, GEEZER_FAVOURITE_NO);
     g_assert_cmpint(geezer_controller_favourite_state(controller, "/album/201"), ==, GEEZER_FAVOURITE_NO);
     g_assert_cmpint(geezer_controller_favourite_state(controller, "/artist/301"), ==, GEEZER_FAVOURITE_YES);
-    g_assert_cmpuint(favourite_requests(&fixture, TRUE), ==, 1); /* Old queued write was discarded. */
+    /* Only a write already in transport can reach the old listener. */
+    g_assert_cmpuint(favourite_requests(&fixture, TRUE), ==, verifying ? 0 : 1);
     g_mutex_lock(&fixture.mutex);
-    g_assert_true(g_hash_table_contains(fixture.remote_favourites[0], "/track/101"));
+    g_assert_cmpint(g_hash_table_contains(fixture.remote_favourites[0], "/track/101"), ==, !verifying);
     g_assert_false(g_hash_table_contains(fixture.remote_favourites[1], "/track/101"));
     g_mutex_unlock(&fixture.mutex);
     held = gate_add(&fixture, "favourites:tracks:0");
@@ -8250,6 +8292,53 @@ static void test_favourite_unsent(void)
     g_assert_false(geezer_controller_refreshing_favourites(c));
     g_assert_cmpuint(favourite_requests(&f, FALSE), ==, reads);
     g_assert_cmpint(geezer_controller_favourite_state(c, "/track/17"), ==, GEEZER_FAVOURITE_YES);
+    fixture_clear(&f);
+}
+
+static void test_favourite_listener_mismatch(gconstpointer write)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    guint reads = favourite_requests(&f, FALSE);
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    if (write) {
+        g_assert_true(geezer_controller_set_favourite(c, "/track/17", TRUE));
+        WAIT_UNTIL(!geezer_controller_favourite_pending(c, "/track/17"));
+    } else geezer_controller_refresh_favourites(c);
+    WAIT_UNTIL(!geezer_controller_refreshing_favourites(c));
+    g_assert_cmpuint(favourite_requests(&f, TRUE), ==, 0);
+    g_assert_cmpuint(favourite_requests(&f, FALSE), ==, reads);
+    g_assert_cmpuint(f.errors, >, 0);
+    g_assert_cmpstr(geezer_controller_account_id(c), ==, "42");
+    g_assert_cmpint(geezer_controller_favourite_state(c, "/track/17"), ==, GEEZER_FAVOURITE_NO);
+    fixture_clear(&f);
+}
+
+static void test_loved_listener_mismatch(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    remote_favourite(&f, 0, "/track/17", TRUE);
+    guint reads = favourite_requests(&f, FALSE);
+    guint hold = gate_add(&f, "search:hold");
+    geezer_controller_browse(c, "/search/track?q=hold", FALSE);
+    WAIT_UNTIL(gate_entered(&f, hold));
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    geezer_controller_browse(c, "/loved", FALSE);
+    WAIT_UNTIL(!geezer_controller_browsing(c));
+    g_assert_cmpuint(favourite_requests(&f, FALSE), ==, reads);
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_cmpstr(geezer_controller_path(c), ==, "/");
+    g_mutex_lock(&f.mutex); f.verified_id_override = 0; g_mutex_unlock(&f.mutex);
+    f.errors = 0;
+    browse(&f, "/loved", FALSE);
+    gate_release(&f, hold);
+    WAIT_UNTIL(!read_admitted(c, GEEZER_TEST_READ_PAGE));
+    g_assert_cmpuint(favourite_requests(&f, FALSE), ==, reads + 1);
+    g_assert_cmpuint(geezer_controller_listing(c)->length, ==, 1);
+    g_assert_cmpstr(geezer_controller_listing(c)->entries[0].path, ==, "/track/17");
     fixture_clear(&f);
 }
 
@@ -9964,6 +10053,7 @@ static void gapless_transition_observed(GeezerPlayer *player,
     assert_source(controller, GEEZER_PLAYER_PLAYING, index);
     g_assert_cmpuint(geezer_controller_current_index(controller), ==, index);
     g_assert_cmpstr(geezer_controller_current(controller)->track->id, ==, "123456");
+    g_assert_true(geezer_controller_current(controller)->track->recording_verified);
     g_assert_null(geezer_controller_current(controller)->track->media_uri);
     g_assert_cmpuint(transition->previous.generation, ==, observed->first_generation + index - 1);
     g_assert_cmpuint(transition->current.generation, ==, observed->first_generation + index);
@@ -10160,6 +10250,62 @@ static void test_gapless_preparation_bound_and_priority(void)
     g_assert_cmpstr(geezer_controller_current(controller)->track->media_format, ==, "MP3_320");
     g_assert_cmpuint(fixture.errors, ==, 0);
     fixture_clear(&fixture);
+}
+
+static void test_media_listener_mismatch(gconstpointer prepare)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    geezer_controller_set_send_listening_history(c, FALSE);
+    gapless_queue_paused(&f, 2);
+    guint calls = media_calls(&f);
+    gint reads = g_atomic_int_get(&f.track_reads);
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    if (prepare) {
+        geezer_controller_play(c);
+        WAIT_UNTIL(preparation_failed(c) || preparation_ready(c));
+    } else {
+        geezer_controller_next(c);
+        WAIT_UNTIL(!geezer_controller_loading(c));
+    }
+    g_assert_cmpint(g_atomic_int_get(&f.track_reads), ==, reads);
+    g_assert_cmpuint(media_calls(&f), ==, calls);
+    g_assert_cmpuint(f.errors, ==, prepare ? 0 : 1);
+    if (prepare) g_assert_true(preparation_failed(c));
+    fixture_clear(&f);
+}
+
+static void test_single_track_preparation(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    g_assert_true(geezer_controller_open_uri(c, "/track/17"));
+    geezer_controller_pause(c);
+    ready(&f, GEEZER_PLAYER_PAUSED);
+    GeezerQueueItem *current = geezer_controller_current(c);
+    g_assert_cmpstr(current->source_track_id, ==, "17");
+    g_assert_cmpstr(current->track->id, ==, "123456");
+    g_assert_true(current->track->recording_verified);
+    const gchar *paths[] = {"/track/18"};
+    g_assert_true(geezer_controller_queue_paths(c, paths, 1, GEEZER_QUEUE_NEXT));
+    WAIT_UNTIL(!geezer_controller_loading(c));
+    g_assert_cmpuint(geezer_controller_queue(c)->len, ==, 2);
+    GeezerQueueItem *next = queue_item(c, 1);
+    g_assert_cmpstr(next->source_track_id, ==, "18");
+    g_assert_cmpstr(next->track->id, ==, "18");
+    /* The same recording as the valid nested fallback, now returned at top level. */
+    g_atomic_int_set(&f.bad_track_read, g_atomic_int_get(&f.track_reads) + 1);
+    geezer_controller_play(c);
+    WAIT_UNTIL(preparation_ready(c) || preparation_failed(c));
+    g_assert_true(preparation_failed(c));
+    g_assert_false(preparation_ready(c));
+    g_assert_true(geezer_controller_current(c) == current);
+    g_assert_cmpstr(next->track->id, ==, "18");
+    g_assert_cmpuint(media_calls(&f), ==, 1);
+    g_assert_cmpuint(f.errors, ==, 0);
+    fixture_clear(&f);
 }
 
 static void test_gapless_preparation_failure_fallback(void)
@@ -11144,7 +11290,16 @@ static void test_session_profile_retry(void)
     g_assert_nonnull(saved);
     g_assert_cmpstr(saved->account_id, ==, "42"); /* Verified when collected. */
     geezer_session_free(saved);
-    g_mutex_lock(&f.mutex); f.auth_error = FALSE; g_mutex_unlock(&f.mutex);
+    g_mutex_lock(&f.mutex);
+    f.auth_error = FALSE;
+    f.verified_id_override = 43;
+    g_mutex_unlock(&f.mutex);
+    geezer_controller_play(c);
+    WAIT_UNTIL(f.errors == 2);
+    g_assert_nonnull(strstr(f.last_error, "different Deezer account"));
+    g_assert_cmpint(g_atomic_int_get(&f.track_reads), ==, 0);
+    g_assert_cmpuint(media_calls(&f), ==, 0);
+    g_mutex_lock(&f.mutex); f.verified_id_override = 0; g_mutex_unlock(&f.mutex);
     f.errors = 0;
     /* A transient profile failure does not disable the resolver's own auth. */
     geezer_controller_play(c);
@@ -11366,6 +11521,9 @@ int main(int argc, char **argv)
     g_assert_cmpint(curl_global_init(CURL_GLOBAL_DEFAULT), ==, 0);
     g_test_add_func("/controller/open-rejection", test_open_rejection);
     g_test_add_func("/controller/single-track-boundaries", test_single_track_boundaries);
+    g_test_add_data_func("/controller/single-track/queue", NULL, test_single_track_substitution);
+    g_test_add_data_func("/controller/single-track/open", GINT_TO_POINTER(TRUE), test_single_track_substitution);
+    g_test_add_func("/controller/single-track/preparation", test_single_track_preparation);
     g_test_add_func("/controller/continuation/refill-no-history", test_continuation_refill);
     g_test_add_func("/controller/continuation/off-by-default", test_continuation_default);
     g_test_add_data_func("/controller/continuation/mixed-heard-seed", NULL, test_continuation_mixed);
@@ -11407,6 +11565,11 @@ int main(int argc, char **argv)
     g_test_add_data_func("/controller/replacement/resume-serial", NULL, test_replacement_resume_current);
     g_test_add_data_func("/controller/replacement/resume-listing", GINT_TO_POINTER(TRUE), test_replacement_resume_current);
     g_test_add_func("/controller/account/startup-mismatch", test_account_startup_mismatch);
+    g_test_add_data_func("/controller/identity/favourite-write", GINT_TO_POINTER(TRUE), test_favourite_listener_mismatch);
+    g_test_add_data_func("/controller/identity/favourite-snapshot", NULL, test_favourite_listener_mismatch);
+    g_test_add_func("/controller/identity/loved", test_loved_listener_mismatch);
+    g_test_add_data_func("/controller/identity/resolve", NULL, test_media_listener_mismatch);
+    g_test_add_data_func("/controller/identity/prepare", GINT_TO_POINTER(TRUE), test_media_listener_mismatch);
     g_test_add_func("/controller/account/switch", test_account_switch);
     g_test_add_func("/controller/account/renewal", test_account_renewal);
     g_test_add_func("/controller/session/resume-clock", test_session_resume_clock);
@@ -11524,6 +11687,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/playlist/fallback-superseded", test_playlist_fallback_superseded);
     g_test_add_func("/controller/playlist/fallback-wrong-user", test_playlist_fallback_wrong_user);
     g_test_add_func("/controller/playlist/snapshot-navigation", test_playlists_navigation);
+    g_test_add_func("/controller/playlist/listener-mismatch", test_playlist_listener_mismatch);
     g_test_add_func("/controller/playlist/error-reasons", test_playlist_error_reasons);
     g_test_add_func("/controller/playlist/reentrant-delivery", test_playlist_reentrant_delivery);
     g_test_add_func("/controller/playlist/account-switch-shutdown", test_playlist_account_switch_shutdown);
@@ -11533,7 +11697,8 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/favourites-refresh-write-reentrancy", test_favourites_refresh_write_reentrancy);
     g_test_add_func("/controller/favourites-unsent", test_favourite_unsent);
     g_test_add_func("/controller/favourites-failures-resync", test_favourites_failures_and_resync);
-    g_test_add_func("/controller/favourites-account-isolation", test_favourites_account_isolation);
+    g_test_add_data_func("/controller/favourites-account-isolation", NULL, test_favourites_account_isolation);
+    g_test_add_data_func("/controller/identity/cancel-verification", GINT_TO_POINTER(TRUE), test_favourites_account_isolation);
     g_test_add_func("/controller/favourites-pending-limit-shutdown", test_favourites_pending_limit_shutdown);
     g_test_add_func("/controller/saved-profile/find-bad-page", test_find_bad_page);
     g_test_add_data_func("/controller/saved-profile/artists-find", "artist", test_find_profile);
