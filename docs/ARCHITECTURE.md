@@ -494,10 +494,12 @@ main credits displace guest entries, rebuild the shifted indices. Escape restore
 the ordinary card prefix, not the number of entries fetched. Stop leaves ordinary
 loads alone; failures wait for explicit Retry.
 
-Music is the default artist pane. Similar artists and Bio are independent,
-on-demand reads: related artists come from public REST in pages of 25 (up to
-250 per visit), and a
-bounded anonymous Pipe query requests `artist.bio.full` in the preferred language.
+Music is the default artist pane. The **Similar artists** tab and the separate
+**Related Artists** listing share the anonymous REST `/artist/{id}/related`
+reader, not their browsing state. The tab loads 25 artists at a time (up to
+250 per visit). The listing uses ordinary 50-row pages, Find and its own sort
+order. Bio uses a bounded anonymous Pipe query for `artist.bio.full` in the
+preferred language.
 System libxml2 converts the editorial HTML to plain text without fetching linked
 resources. Switching tabs drops the outgoing cards and match indices but keeps
 ordinary browsing depths and the current artist’s metadata. Ordinary reads can

@@ -1621,22 +1621,15 @@ static int request_page(GeezerService *client, const struct route *route,
                     !cJSON_AddStringToObject(body, "filter", "ALL") ||
                     !cJSON_AddStringToObject(body, "output", output)) goto memory;
             }
-        } else if (!strcmp(kind, "artist") && digits(id)) {
+        } else if (!strcmp(kind, "artist") && digits(id) && !strcmp(action, "top")) {
             /* Literal member names need no separate allocation. With this
              * non-NULL parent, AddItemToObjectCS either owns the new value or
              * receives NULL after its allocation failed; no orphan remains. */
             if (!cJSON_AddItemToObjectCS(body, "ART_ID", numeric_id(id))) goto memory;
-            if (!strcmp(action, "top")) {
-                method = "artist.getTopTrack";
-                page->pageable = false;
-                page->local_slice = true;
-                /* This endpoint does not page. Request the endpoint's
-                 * 100-track request, then apply the browser page locally. */
-                requested_count = 100;
-            } else if (!strcmp(action, "related")) {
-                method = "artist.getRelatedArtist";
-                page->kind = ITEM_ARTIST;
-            } else invalid = true;
+            method = "artist.getTopTrack";
+            page->pageable = false;
+            page->local_slice = true;
+            requested_count = 100; /* The endpoint does not page. */
         } else if (!strcmp(kind, "album") && digits(id)) {
             method = "song.getListByAlbum";
             page->pageable = false;
@@ -3278,6 +3271,8 @@ static int search_overview(GeezerService *client, struct route *route,
     return 0;
 }
 
+static int related_artists(GeezerService *service, const char *artist_id, gsize offset, gsize limit, GeezerListing *page);
+
 static int service_browse(GeezerService *client, const char *path, size_t offset,
                           size_t limit, GeezerReleaseOrder order, gboolean find, GeezerListing *out)
 {
@@ -3301,6 +3296,10 @@ static int service_browse(GeezerService *client, const char *path, size_t offset
         }
     } else if (!strcmp(route.kind, "artist") && digits(route.id) && !*route.action) {
         result = offset ? fail(client, "artist pages require offset zero") : artist_landing(client, &route, order, out);
+    } else if (!strcmp(route.kind, "artist") && !strcmp(route.action, "related")) {
+        result = related_artists(client, route.id + strspn(route.id, "0"), offset, limit, out);
+        out->offset_pages = TRUE;
+        out->page_length = out->length;
     } else if (!strcmp(route.kind, "playlists") && !*route.id && !*route.action) {
         result = read_playlist_library(client, offset, limit, false, out, NULL);
     } else if (!strcmp(route.kind, "search") && !strcmp(route.id, "all")) {
@@ -4386,8 +4385,12 @@ gboolean geezer_service_artist_bio(GeezerService *service, const gchar *artist_p
     return TRUE;
 }
 
-static int similar_page(GeezerService *service, const cJSON *reply, gsize offset, gsize limit, GeezerListing *page)
+static int related_artists(GeezerService *service, const char *artist_id, gsize offset, gsize limit, GeezerListing *page)
 {
+    if (!geezer_canonical_id_valid(artist_id)) return fail(service, "Invalid artist ID");
+    g_autofree gchar *url = g_strdup_printf("https://api.deezer.com/artist/%s/related?index=%zu&limit=%zu", artist_id, offset, limit);
+    g_autoptr(cJSON) reply = artist_read_json(service, url, NULL, NULL, NULL, 30000L);
+    if (!reply) return -1;
     const cJSON *data = single_field(reply, "data"), *total = single_field(reply, "total"), *next = single_field(reply, "next");
     gsize count = (gsize)cJSON_GetArraySize(data);
     gint64 size = integer(total), end = (gint64)(offset + count);
@@ -4428,9 +4431,7 @@ gboolean geezer_service_similar_artists(GeezerService *service, const gchar *art
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Expected a canonical artist path and bounded page");
         return FALSE;
     }
-    g_autofree gchar *url = g_strdup_printf("https://api.deezer.com/artist/%s/related?index=%zu&limit=%zu", id, offset, limit);
-    g_autoptr(cJSON) reply = artist_read_json(service, url, NULL, NULL, NULL, 30000L);
-    if (!reply || similar_page(service, reply, offset, limit, page) < 0 || cancelled(service)) {
+    if (related_artists(service, id, offset, limit, page) < 0 || cancelled(service)) {
         geezer_listing_clear(page);
         return operation_failed(service, error);
     }

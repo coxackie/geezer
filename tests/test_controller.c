@@ -48,7 +48,7 @@ typedef struct {
     const gchar *quality_options[2]; /* Optional static USER.OPTIONS members per account. */
     guint release_total, release_calls, last_release_offset, artist_detail_calls;
     guint release_order_calls[GEEZER_RELEASE_ORDER_COUNT];
-    guint bio_calls, similar_calls, similar_total, featured_calls;
+    guint bio_calls, similar_calls, similar_total, similar_limit, featured_calls;
     gboolean featured_error;
     gboolean bio_error, empty_bio, fail_similar_continuation, short_similar_pages;
     guint search_calls, max_search_limit, collection_total, fail_playlist_offset, fail_release_offset;
@@ -714,7 +714,7 @@ static void enter_transport(Fixture *fixture, const gchar *key, guint playlist, 
 static gchar *similar_reply(Fixture *fixture, guint offset, guint limit)
 {
     g_assert_cmpuint(limit, >, 0);
-    g_assert_cmpuint(limit, <=, 25);
+    g_assert_cmpuint(limit, <=, fixture->similar_limit);
     g_mutex_lock(&fixture->mutex);
     ++fixture->similar_calls;
     guint total = fixture->similar_total;
@@ -1316,6 +1316,7 @@ static void fixture_init_config(Fixture *fixture, const gchar *arl, gboolean aut
 {
     memset(fixture, 0, sizeof *fixture);
     fixture->owner = g_thread_self();
+    fixture->similar_limit = 25;
     fixture->menu_rows = 2;
     g_mutex_init(&fixture->mutex);
     g_cond_init(&fixture->condition);
@@ -3096,6 +3097,35 @@ static void test_artist_release_limit(void)
     g_assert_cmpuint(release_calls(&fixture) - calls, <=, 206);
     g_assert_cmpuint(fixture.errors, ==, 0);
     fixture_clear(&fixture);
+}
+
+static void test_related_artist_paging(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    f.similar_total = 263;
+    f.similar_limit = 50;
+    browse(&f, "/artist/77", FALSE);
+    const GeezerListing *listing = geezer_controller_listing(c);
+    browse(&f, listing->related_path, FALSE);
+    g_assert_cmpstr(listing->title, ==, "Fixture artist 77 — Related artists");
+    g_assert_cmpuint(listing->length, ==, 50);
+    browse(&f, "/artist/77/related", TRUE);
+    g_assert_cmpuint(listing->length, ==, 100);
+    geezer_controller_set_page_find(c, TRUE);
+    WAIT_UNTIL(!geezer_controller_finding_page(c));
+    g_assert_cmpuint(listing->length, ==, 263);
+    g_assert_cmpstr(listing->entries[262].play_path, ==, "/artist/1062/top");
+    g_assert_false(listing->has_more);
+    g_assert_null(geezer_controller_similar_artists(c));
+    geezer_controller_restore_ordered(c, "/artist/77/related", 73, 0, GEEZER_RELEASE_ORDER_RANK);
+    WAIT_UNTIL(!geezer_controller_browsing(c));
+    g_assert_cmpuint(listing->length, ==, 73);
+    g_assert_cmpstr(listing->entries[72].path, ==, "/artist/872");
+    g_assert_true(listing->has_more);
+    g_assert_cmpuint(f.errors, ==, 0);
+    fixture_clear(&f);
 }
 
 static void test_artist_panes_lazy(void)
@@ -11816,6 +11846,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/gapless/preparation-account-cancellation", test_gapless_preparation_account_cancellation);
     g_test_add_func("/controller/quality/account-limits", test_quality_limits);
     g_test_add_func("/controller/resolve-load-reentrancy", test_resolve_load_reentrancy);
+    g_test_add_func("/controller/related-artist-paging", test_related_artist_paging);
     g_test_add_func("/controller/artist-panes/lazy", test_artist_panes_lazy);
     g_test_add_func("/controller/artist-panes/find-pages", test_artist_find_pages);
     g_test_add_func("/controller/artist-panes/retry", test_artist_panes_retry);

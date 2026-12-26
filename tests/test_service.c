@@ -8038,6 +8038,31 @@ static void test_similar_artist_pages(void)
     geezer_service_free(service);
 }
 
+static void test_related_artist_listing(void)
+{
+    ArtistReadFixture f = {.url = RELATED "50&limit=50", .reply = "{\"data\":[{\"id\":91,\"name\":\"Zulu\"},"
+        "{\"id\":42,\"name\":\"Alpha\"}],\"next\":\"https://example.invalid/do-not-follow\"}"};
+    GeezerService *service = artist_read_service(&f, NULL, TRUE);
+    GeezerListing page = {0};
+    g_assert_true(geezer_service_browse(service, "/artist/027/related", 50, 50, &page, NULL));
+    g_assert_true(page.offset_pages && page.has_more);
+    g_assert_false(page.playable);
+    g_assert_cmpuint(page.page_length, ==, 2);
+    g_assert_cmpuint(page.length, ==, 2);
+    g_assert_cmpint(page.entries[0].kind, ==, GEEZER_ENTITY_ARTIST);
+    g_assert_cmpstr(page.entries[0].title, ==, "Zulu");
+    g_assert_cmpstr(page.entries[0].play_path, ==, "/artist/91/top");
+    g_assert_cmpstr(page.entries[1].path, ==, "/artist/42");
+    geezer_listing_clear(&page);
+    f.url = RELATED "52&limit=50";
+    f.reply = "{\"data\":[{\"id\":1,\"name\":\"Valid\"},{\"id\":2,\"name\":\" \"}]}";
+    g_assert_false(geezer_service_browse(service, "/artist/27/related", 52, 50, &page, NULL));
+    g_assert_null(page.entries);
+    g_assert_cmpuint(page.length, ==, 0);
+    g_assert_cmpuint(f.reads, ==, 2);
+    geezer_service_free(service);
+}
+
 static void test_artist_read_invalid(void)
 {
     ArtistReadFixture f = {.url = RELATED "0&limit=2"};
@@ -8116,6 +8141,7 @@ int main(int argc, char **argv)
     g_test_add_func("/service/artist-reads/bio-absence-errors", test_artist_bio_absence_errors);
     g_test_add_func("/service/artist-reads/bio-fragments", test_artist_bio_fragments);
     g_test_add_func("/service/artist-reads/similar-pages", test_similar_artist_pages);
+    g_test_add_func("/service/artist-reads/related-listing", test_related_artist_listing);
     g_test_add_func("/service/artist-reads/invalid", test_artist_read_invalid);
     g_test_add_func("/service/artist-reads/cancelled", test_artist_reads_cancelled);
     g_test_add_func("/service/quality-limits", test_quality_limits);
