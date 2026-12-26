@@ -388,6 +388,12 @@ static void layout_allocate(GtkWidget *widget, int width, int height, int baseli
     g_signal_emit(self, layout_allocate_signal, 0, width, height);
     if (self->child && gtk_widget_should_layout(self->child))
         gtk_widget_allocate(self->child, width, height, baseline, NULL);
+    if (self->child && width > 0 && !gtk_widget_get_child_visible(self->child)) {
+        /* An initially open overlay reveals its dimming layer during the first
+         * allocation. Let the split allocate that layer before first paint. */
+        gtk_widget_queue_allocate(self->child);
+        gtk_widget_set_child_visible(self->child, TRUE);
+    }
     self->allocating = FALSE;
     g_object_unref(self);
 }
@@ -424,6 +430,9 @@ GtkWidget *geezer_pane_layout_new(GtkWidget *child)
     g_return_val_if_fail(GTK_IS_WIDGET(child) && !gtk_widget_get_parent(child), NULL);
     GeezerPaneLayout *self = g_object_new(geezer_pane_layout_get_type(), NULL);
     self->child = child;
+    /* Restore Queue without animating until the split has a swipe distance.
+     * Child visibility delays mapping, not measurement or allocation. */
+    gtk_widget_set_child_visible(child, FALSE);
     gtk_widget_set_parent(child, GTK_WIDGET(self));
     return GTK_WIDGET(self);
 }

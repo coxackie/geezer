@@ -15621,6 +15621,44 @@ static void assert_painted_inside(GtkWidget *widget, GtkWidget *container)
     g_assert_cmpfloat(bounds.origin.y + bounds.size.height, <=, gtk_widget_get_height(container) + 1);
 }
 
+static void check_animated_queue_restore(GeezerApplication *app, GtkWindow *window)
+{
+    AdwOverlaySplitView *split = ADW_OVERLAY_SPLIT_VIEW(find_widget(GTK_WIDGET(window), ADW_TYPE_OVERLAY_SPLIT_VIEW));
+    GtkWidget *sidebar = adw_overlay_split_view_get_sidebar(split);
+    /* Check both startup and a normal animated reopening. The action alone
+     * can be correct even when the first allocation fails. */
+    for (guint i = 0; i < 2; ++i) {
+        if (i) {
+            g_action_group_activate_action(G_ACTION_GROUP(app), "queue", NULL);
+            assert_queue_open(app, window, FALSE);
+            while (gtk_widget_get_mapped(sidebar)) gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
+            g_action_group_activate_action(G_ACTION_GROUP(app), "queue", NULL);
+        }
+        assert_queue_open(app, window, TRUE);
+        do gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
+        while (adw_swipeable_get_progress(ADW_SWIPEABLE(split)) != 1.);
+        assert_painted_inside(sidebar, GTK_WIDGET(split));
+        assert_painted_inside(adw_overlay_split_view_get_content(split), GTK_WIDGET(split));
+    }
+}
+
+static void test_animated_queue_restore(gconstpointer data)
+{
+    if (!require_gui_display()) return;
+    if (!g_test_subprocess()) { trap_gui_fixture(); return; }
+    /* Large text puts the default 1100px window below the 1080sp overlay breakpoint. */
+    g_object_set(gtk_settings_get_default(), "gtk-enable-animations", TRUE,
+                 "gtk-xft-dpi", GPOINTER_TO_INT(data) * 1024, NULL);
+    g_autoptr(GeezerApplication) app = new_window_fixture();
+    GeezerSessionLayout layout = {.queue_open=TRUE, .volume=0.7};
+    g_assert_true(geezer_window_save(&layout, NULL));
+    DisplayFixture fixture = {.check=check_animated_queue_restore, .quit_action=TRUE};
+    g_signal_connect_after(app, "activate", G_CALLBACK(drive_display_fixture), &fixture);
+    gchar *args[] = {"geezer-queue-restore-test", NULL};
+    g_assert_cmpint(g_application_run(G_APPLICATION(app), 1, args), ==, 0);
+    g_assert_true(fixture.completed);
+}
+
 static void assert_header_geometry(ResizeRun *run)
 {
     GtkWidget *window = GTK_WIDGET(run->window);
@@ -16476,6 +16514,8 @@ int main(int argc, char **argv)
         g_test_add_data_func(session_launches[i], GUINT_TO_POINTER(i), run_session_launch);
     g_test_add_func("/gui/about", test_about);
     g_test_add_func("/gui/window-lifecycle", test_window_lifecycle);
+    g_test_add_data_func("/gui/window-queue-restore/normal", GINT_TO_POINTER(96), test_animated_queue_restore);
+    g_test_add_data_func("/gui/window-queue-restore/large-text", GINT_TO_POINTER(120), test_animated_queue_restore);
     g_test_add_func("/gui/window-resize", test_window_resize);
     g_test_add_func("/gui/window-compact", test_compact_window);
     int result = g_test_run();
