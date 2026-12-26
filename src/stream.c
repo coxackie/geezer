@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdckdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,8 @@
 #endif
 
 #define WINDOW_SIZE (GEEZER_STRIPE_GROUP * 64u)
+
+enum range_kind { RANGE_NONE, RANGE_INVALID, RANGE_PARTIAL, RANGE_UNSATISFIED };
 
 /* One reader owns one reusable HTTP session, decryption context and 384 KiB
  * byte window. Reads/seeks run serially on the audio worker; cancellation is
@@ -30,7 +33,8 @@ struct geezer_stream {
     size_t buffered;
     int64_t window_start, position, total;
     int64_t range_start, range_end, range_total;
-    bool have_range, overflow, window_valid;
+    enum range_kind range;
+    bool overflow, window_valid;
     atomic_bool cancelled;
     char error[256];
 #ifdef GEEZER_TESTING
@@ -53,32 +57,53 @@ static size_t write_data(char *data, size_t size, size_t count, void *userdata)
     return length;
 }
 
+[[nodiscard]] static bool range_number(const char **cursor, const char *end, int64_t *value)
+{
+    const char *p = *cursor;
+    int64_t n = 0;
+    while (p < end && *p >= '0' && *p <= '9') {
+        if (ckd_mul(&n, n, 10) || ckd_add(&n, n, *p - '0')) return false;
+        ++p;
+    }
+    if (p == *cursor) return false;
+    *cursor = p;
+    *value = n;
+    return true;
+}
+
+static enum range_kind content_range(geezer_stream *stream, const char *p, const char *end)
+{
+    /* Content-Range is a single field, not a list. Only its unit ignores case. */
+    if (stream->range != RANGE_NONE) return RANGE_INVALID;
+    if (p < end && end[-1] == '\n') {
+        --end;
+        if (p < end && end[-1] == '\r') --end;
+    }
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    while (p < end && (end[-1] == ' ' || end[-1] == '\t')) --end;
+    if (end - p < 6 || strncasecmp(p, "bytes ", 6)) return RANGE_INVALID;
+    p += 6;
+    bool unsatisfied = p < end && *p == '*';
+    if (unsatisfied) ++p;
+    else if (!range_number(&p, end, &stream->range_start) || p == end || *p++ != '-' ||
+             !range_number(&p, end, &stream->range_end) || stream->range_end < stream->range_start)
+        return RANGE_INVALID;
+    if (p == end || *p++ != '/' || !range_number(&p, end, &stream->range_total) || p != end)
+        return RANGE_INVALID;
+    if (unsatisfied) return RANGE_UNSATISFIED;
+    return stream->range_total > stream->range_end ? RANGE_PARTIAL : RANGE_INVALID;
+}
+
 static size_t read_header(char *data, size_t size, size_t count, void *userdata)
 {
     geezer_stream *stream = userdata;
-    if (size && count > SIZE_MAX / size)
-        return 0;
-    size_t length = size * count;
-    char line[256];
-    size_t used = length < sizeof(line) - 1 ? length : sizeof(line) - 1;
-    memcpy(line, data, used);
-    line[used] = '\0';
-    if (!strncasecmp(line, "HTTP/", 5)) {
-        stream->have_range = false;
-        stream->range_total = -1;
+    size_t length;
+    if (ckd_mul(&length, size, count)) return 0;
+    if (length >= 5 && !strncasecmp(data, "HTTP/", 5)) {
+        stream->range = RANGE_NONE;
         stream->buffered = 0;
-    } else if (!strncasecmp(line, "Content-Range:", 14)) {
-        int64_t start, end, total;
-        if (sscanf(line + 14, " bytes %" SCNd64 "-%" SCNd64 "/%" SCNd64,
-                   &start, &end, &total) == 3 &&
-            start >= 0 && end >= start && total > end) {
-            stream->have_range = true;
-            stream->range_start = start;
-            stream->range_end = end;
-            stream->range_total = total;
-        } else if (sscanf(line + 14, " bytes */%" SCNd64, &total) == 1 && total >= 0) {
-            stream->range_total = total;
-        }
+    } else if (length >= 14 && !strncasecmp(data, "Content-Range:", 14)) {
+        stream->range = content_range(stream, data + 14, data + length);
     }
     return length;
 }
@@ -169,8 +194,7 @@ static int fill_window(geezer_stream *stream)
     stream->buffered = 0;
     stream->window_valid = false;
     stream->overflow = false;
-    stream->have_range = false;
-    stream->range_total = -1;
+    stream->range = RANGE_NONE;
     stream->error[0] = '\0';
     curl_easy_setopt(stream->http, CURLOPT_RANGE, range);
     CURLcode result = CURLE_FAILED_INIT;
@@ -204,7 +228,7 @@ static int fill_window(geezer_stream *stream)
                  curl_easy_strerror(result));
         return -1;
     }
-    if (status == 416 && stream->range_total >= 0 && start >= stream->range_total) {
+    if (status == 416 && stream->range == RANGE_UNSATISFIED && start >= stream->range_total) {
         /* A previously established file cannot become shorter and masquerade
          * as a normal EOF. Preserve its known length on a contradictory reply. */
         if (stream->total >= 0 && stream->total != stream->range_total) {
@@ -215,7 +239,7 @@ static int fill_window(geezer_stream *stream)
         stream->buffered = 0;
         return 0;
     }
-    if (status != 206 || !stream->have_range || stream->range_start != start ||
+    if (status != 206 || stream->range != RANGE_PARTIAL || stream->range_start != start ||
         stream->range_end > end ||
         (uint64_t)(stream->range_end - start + 1) != stream->buffered) {
         snprintf(stream->error, sizeof(stream->error),

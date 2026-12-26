@@ -3690,6 +3690,16 @@ static void test_lyrics_search(void)
     geezer_lyrics_test_request = NULL;
 }
 
+static void test_lyrics_duration(void)
+{
+    g_autoptr(GPtrArray) long_track = geezer_lyrics_parse("[00:01]First", G_MAXINT64);
+    g_assert_nonnull(long_track);
+    g_assert_cmpuint(long_track->len, ==, 1);
+    g_autoptr(GPtrArray) at_limit = geezer_lyrics_parse("[01:02]Last", 60 * G_USEC_PER_SEC);
+    g_assert_nonnull(at_limit);
+    g_assert_null(geezer_lyrics_parse("[01:02.000001]Late", 60 * G_USEC_PER_SEC));
+}
+
 static void test_lyrics(void)
 {
     g_autoptr(GPtrArray) lines = geezer_lyrics_parse("[ar:Test]\r\n[length:01:03]\n"
@@ -7602,6 +7612,7 @@ int main(int argc, char **argv)
     g_test_add_func("/service/resolved-normalise-db", test_resolved_normalise_db);
     g_test_add_func("/service/recording-identity", test_recording_identity);
     g_test_add_func("/service/lyrics/parser", test_lyrics);
+    g_test_add_func("/service/lyrics/duration", test_lyrics_duration);
     g_test_add_func("/service/lyrics/direct", test_lyrics_direct);
     g_test_add_func("/service/lyrics/search", test_lyrics_search);
     g_test_add_func("/service/malformed-preparation", test_malformed_preparation);

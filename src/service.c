@@ -78,7 +78,7 @@ struct route {
     char kind[24], id[4096], action[24];
     char *query;
 };
-enum item_kind { ITEM_TRACK, ITEM_ARTIST, ITEM_ALBUM, ITEM_PLAYLIST, ITEM_RADIO, ITEM_GENRE };
+enum item_kind { ITEM_TRACK, ITEM_ARTIST, ITEM_ALBUM, ITEM_PLAYLIST, ITEM_RADIO, ITEM_GENRE, ITEM_COUNT };
 struct page {
     cJSON *document, *array;
     enum item_kind kind;
@@ -2022,6 +2022,9 @@ static int entry_from_json(GeezerService *client, const cJSON *object,
     static const char *types[] = {"track", "artist", "album", "playlist", "radio", "genre"};
     static const char *ids[] = {NULL, "ART_ID", "ALB_ID", "PLAYLIST_ID", "RADIO_ID", "id"};
     static const char *titles[] = {"SNG_TITLE", "ART_NAME", "ALB_TITLE", "TITLE", "TITLE", "name"};
+    static_assert(G_N_ELEMENTS(types) == ITEM_COUNT);
+    static_assert(G_N_ELEMENTS(ids) == ITEM_COUNT);
+    static_assert(G_N_ELEMENTS(titles) == ITEM_COUNT);
     const cJSON *title = field(object, titles[kind]);
     if (!title) title = field(object, "title");
     if (!title) title = field(object, "name");
@@ -2065,12 +2068,14 @@ static int entry_from_json(GeezerService *client, const cJSON *object,
     const char *display_title = string(title);
     static const char *untitled[] = {"Untitled track", "Unknown artist", NULL,
                                      "Untitled playlist", "Untitled radio", "Unknown genre"};
+    static_assert(G_N_ELEMENTS(untitled) == ITEM_COUNT);
     if (!*display_title) display_title = untitled[kind];
     int result = add_entry(client, listing, path, display_title, subtitle, detail, &art_uri);
     if (result == 0) {
         GeezerEntry *entry = &listing->entries[listing->length - 1];
         static const GeezerEntityKind kinds[] = {GEEZER_ENTITY_TRACK, GEEZER_ENTITY_ARTIST,
             GEEZER_ENTITY_ALBUM, GEEZER_ENTITY_PLAYLIST, GEEZER_ENTITY_RADIO, GEEZER_ENTITY_GENRE};
+        static_assert(G_N_ELEMENTS(kinds) == ITEM_COUNT);
         entry->kind = kinds[kind];
 
         if (kind != ITEM_GENRE) {

@@ -141,6 +141,67 @@ static geezer_stream *fixture_stream(int fd)
     return stream;
 }
 
+static void test_content_range(void)
+{
+    /* A complete group keeps even non-final 206 replies valid apart from the header. */
+    static const unsigned char body[6144] = {0};
+    char long_value[320];
+    snprintf(long_value, sizeof long_value, "bytes 0-6143/6144%260sx", "");
+    const struct { int status; const char *value; int64_t expected; } cases[] = {
+        {206, "bytes 0-6143/6144", 6144},
+        {206, "ByTeS 0-6143/9223372036854775807", INT64_MAX},
+        {206, "\tBYTES 000-6143/6144 \t", 6144},
+        {206, "bytes 0-6143/9223372036854775808", -1},
+        {206, "bytes 0-6143/999999999999999999999999", -1},
+        {206, "bytes 9223372036854775808-6143/6144", -1},
+        {206, "bytes 0-9223372036854775808/6144", -1},
+        {206, "bytes +0-6143/6144", -1},
+        {206, "bytes 0-6143/-1", -1},
+        {206, "bytes0-6143/6144", -1},
+        {206, "bytes  0-6143/6144", -1},
+        {206, "bytes 0- 6143/6144", -1},
+        {206, "bytes 0:6143/6144", -1},
+        {206, "bytes 0-6143/6144\r\nContent-Range: bytes 0-6143/7000", -1},
+        {206, "bytes 0-6143/", -1},
+        {206, "bytes 0-6143/6143", -1},
+        {206, "bytes 1-6144/6145", -1},
+        {206, "bytes 0-6142/6144", -1},
+        {206, "bytes 0-6143/6144junk", -1},
+        {206, long_value, -1},
+        {206, "bytes */6144", -1},
+        {416, "bYtEs */50", 50},
+        {416, "bytes */0", 0},
+        {416, "bytes */9223372036854775808", -1},
+        {416, "bytes */+50", -1},
+        {416, "bytes */50junk", -1},
+        {416, "bytes 0-49/50", -1},
+        {416, "items */50", -1}
+    };
+    unsigned failures = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        int sockets[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+        geezer_stream *stream = fixture_stream(sockets[0]);
+        size_t length = cases[i].status == 206 ? sizeof body : 0;
+        if (!length) assert(geezer_stream_seek(stream, TEST_WINDOW) == TEST_WINDOW);
+        char header[512];
+        int n = snprintf(header, sizeof header, "HTTP/1.1 %d Test\r\nContent-Range: %s\r\n"
+            "Content-Length: %zu\r\nConnection: close\r\n\r\n", cases[i].status, cases[i].value, length);
+        assert(n > 0 && (size_t)n < sizeof header);
+        assert(audio_send_all(sockets[1], header, (size_t)n));
+        assert(audio_send_all(sockets[1], body, length));
+        int64_t size = geezer_stream_size(stream);
+        if (size != cases[i].expected) {
+            fprintf(stderr, "HTTP %d Content-Range: %s: got %" PRId64 ", expected %" PRId64 "\n",
+                    cases[i].status, cases[i].value, size, cases[i].expected);
+            ++failures;
+        }
+        geezer_stream_close(stream);
+        close(sockets[0]); close(sockets[1]);
+    }
+    assert(!failures);
+}
+
 static void check_mp3_info(const char *name, unsigned char *plain, size_t length,
                            bool normalized, bool deep)
 {
@@ -398,6 +459,7 @@ static void test_preparation_extraction(void)
 int main(void)
 {
     assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
+    test_content_range();
     test_cancellation();
     test_preparation_extraction();
     test_mp3_info_compatibility();

@@ -50,7 +50,7 @@ GPtrArray *geezer_lyrics_parse(const gchar *text, gint64 duration_us)
         }
         if (*s != '[' || !g_ascii_isdigit(s[1])) continue;
         s = timestamp(s + 1, ']', &time);
-        if (!s || time < previous || (duration_us > 0 && time > duration_us + 2 * G_USEC_PER_SEC) ||
+        if (!s || time < previous || (duration_us > 0 && time - duration_us > 2 * G_USEC_PER_SEC) ||
             lines->len >= 512 || strlen(s) > 4096) return NULL;
         previous = time;
         GeezerLyric *line = g_malloc(sizeof *line + strlen(s) + 1);
