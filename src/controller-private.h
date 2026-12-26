@@ -12,6 +12,7 @@ void geezer_controller_set_account(GeezerController *self, const GeezerConfig *c
  * job snapshots the hook; it cannot change the production HTTP transport. */
 void geezer_controller_test_set_transport(GeezerController *controller,
     GeezerTestTransport transport, gpointer userdata);
+void geezer_controller_test_favourite_write_options(GeezerController *controller, GeezerTestWriteOption observe);
 typedef enum {
     GEEZER_TEST_READ_ACCOUNT, GEEZER_TEST_READ_PAGE, GEEZER_TEST_READ_SUGGEST,
     GEEZER_TEST_READ_PLAYBACK, GEEZER_TEST_READ_COLLECTION

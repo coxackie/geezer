@@ -10150,6 +10150,30 @@ static void check_find_top_snapshot(GeezerApplication *app, GtkWindow *window) {
 static void test_find_album_snapshot(void) { run_display_fixture(check_find_album_snapshot); }
 static void test_find_top_snapshot(void) { run_display_fixture(check_find_top_snapshot); }
 
+static void check_playlist_refresh_at_limit(GeezerApplication *app, GtkWindow *window)
+{
+    g_autofree GeezerEntry *entries = g_new0(GeezerEntry, GEEZER_BROWSE_LIMIT);
+    for (guint i = 0; i < GEEZER_BROWSE_LIMIT; ++i)
+        entries[i] = (GeezerEntry){.kind=GEEZER_ENTITY_TRACK, .path="/track/1", .title="Repeated track"};
+    GeezerListing listing = {.kind=GEEZER_ENTITY_PLAYLIST, .entries=entries, .length=GEEZER_BROWSE_LIMIT,
+        .playable=TRUE, .local_snapshot=TRUE, .has_more=TRUE, .play_path="/playlist/12"};
+    GtkWidget *more = find_named(GTK_WIDGET(window), "browser-more");
+    geezer_application_test_display_listing(app, &listing, "/playlist/12");
+    g_assert_false(gtk_widget_get_visible(more));
+    listing.edited = TRUE;
+    geezer_application_test_append_listing(app, &listing, "/playlist/12");
+    g_assert_true(gtk_widget_get_visible(more));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(more)), ==, "Refresh");
+    GtkEditable *find = open_local_find(window);
+    gtk_editable_set_text(find, "absent");
+    g_assert_true(gtk_widget_get_visible(more));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(more)), ==, "Refresh");
+    g_signal_emit_by_name(find, "stop-search");
+    geezer_application_test_display_listing(app, NULL, NULL);
+}
+
+static void test_playlist_refresh_at_limit(void) { run_display_fixture(check_playlist_refresh_at_limit); }
+
 static void check_find_long_playlist(GeezerApplication *app, GtkWindow *window)
 {
     GeezerController *controller = geezer_application_test_controller(app);
@@ -16313,6 +16337,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/local-find/continuation", test_local_find_continuation);
     g_test_add_func("/gui/local-find/favourites", test_find_favourites);
     g_test_add_func("/gui/local-find/long-playlist", test_find_long_playlist);
+    g_test_add_func("/gui/local-find/playlist-refresh-at-limit", test_playlist_refresh_at_limit);
     g_test_add_func("/gui/local-find/track-retry", test_find_track_retry);
     g_test_add_func("/gui/local-find/reveal", test_local_find_reveal);
     g_test_add_func("/gui/search/suggestion-actions", test_suggestion_actions);

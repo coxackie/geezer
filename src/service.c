@@ -51,6 +51,8 @@ static GMutex key_cache_mutex;
 static char key_cache[17];
 #endif
 
+struct write_status { bool exact; gint *dispatched; };
+
 struct _GeezerService {
     CURL *http;
     char *arl, *format;
@@ -61,11 +63,12 @@ struct _GeezerService {
     guint quality_limits;
     long optional_detail_ms;
     gint64 collect_album_us; /* Optional time spent on this collection job's exclusive handle. */
-    bool sending_single_write;
+    struct write_status *write; /* Borrowed only during synchronous dispatch_write(). */
     bool reuse_failed;
     GCancellable *cancel;
 #ifdef GEEZER_TESTING
     GeezerTestTransport transport;
+    GeezerTestWriteOption observe_write_option;
     void (*observe_headers)(gpointer, const char *, const char *);
     gint64 (*album_elapsed_us)(gpointer, long);
     void *transport_userdata;
@@ -303,6 +306,15 @@ static int progress(void *userdata, curl_off_t dt, curl_off_t dn,
     return cancelled(userdata) ? 1 : 0;
 }
 
+static bool write_option(GeezerService *client, CURLoption option, long value)
+{
+    if (curl_easy_setopt(client->http, option, value) != CURLE_OK) return false;
+#ifdef GEEZER_TESTING
+    if (client->observe_write_option) return client->observe_write_option(client->transport_userdata, option, value);
+#endif
+    return true;
+}
+
 static int request_full(GeezerService *client, const char *url, const char *json,
                         const char *cookie, const char *bearer, const char *language_header,
                         long timeout_ms, unsigned char **out, size_t *length)
@@ -311,15 +323,6 @@ static int request_full(GeezerService *client, const char *url, const char *json
     *length = 0;
     if (cancelled(client))
         return fail(client, "request cancelled");
-#ifdef GEEZER_TESTING
-    if (client->transport) {
-        if (client->observe_headers) client->observe_headers(client->transport_userdata, bearer, language_header);
-        int result = client->transport(client->transport_userdata, url, json, cookie,
-                                        out, length, client->error, sizeof(client->error));
-        if (result < 0) client->reuse_failed = true;
-        return result;
-    }
-#endif
     if (!url || strncmp(url, "https://", 8))
         return fail(client, "request URL must use HTTPS");
     struct response response = {0};
@@ -345,9 +348,9 @@ static int request_full(GeezerService *client, const char *url, const char *json
     /* Curl_retry_request can replay a POST after an empty response on a
      * reused connection, or on a refused multiplexed stream. Neither retry
      * path is appropriate for an account mutation with a lost ACK. */
-    if (client->sending_single_write &&
-        (curl_easy_setopt(client->http, CURLOPT_FRESH_CONNECT, 1L) != CURLE_OK ||
-         curl_easy_setopt(client->http, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1) != CURLE_OK)) {
+    if (client->write &&
+        (!write_option(client, CURLOPT_FRESH_CONNECT, 1L) ||
+         !write_option(client, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1))) {
         curl_slist_free_all(headers);
         return fail(client, "Cannot configure a single-attempt write request");
     }
@@ -387,6 +390,24 @@ static int request_full(GeezerService *client, const char *url, const char *json
         curl_easy_setopt(client->http, CURLOPT_POSTFIELDS, json);
         curl_easy_setopt(client->http, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)strlen(json));
     }
+    if (client->write) {
+        if (cancelled(client)) {
+            curl_slist_free_all(headers);
+            return fail(client, "request cancelled");
+        }
+        /* Once handed to either transport, even failure can mean applied. */
+        if (client->write->dispatched) g_atomic_int_set(client->write->dispatched, TRUE);
+    }
+#ifdef GEEZER_TESTING
+    if (client->transport) {
+        if (client->observe_headers) client->observe_headers(client->transport_userdata, bearer, language_header);
+        int result = client->transport(client->transport_userdata, url, json, cookie,
+                                       out, length, client->error, sizeof(client->error));
+        curl_slist_free_all(headers);
+        if (result < 0) client->reuse_failed = true;
+        return result;
+    }
+#endif
     CURLcode result = curl_easy_perform(client->http);
     long status = 0;
     curl_easy_getinfo(client->http, CURLINFO_RESPONSE_CODE, &status);
@@ -534,7 +555,13 @@ static cJSON *gateway_with_token(GeezerService *client, const char *method, cons
     free(url); free(cookie);
     if (!document)
         return NULL;
-    cJSON *error = field(document, "error");
+    const cJSON *error = single_field(document, "error");
+    if (cJSON_IsInvalid(error) || cJSON_IsInvalid(single_field(document, "results"))) {
+        if (exact) *exact = false;
+        fail(client, "Deezer returned an ambiguous %s response", method);
+        cJSON_Delete(document);
+        return NULL;
+    }
     if (exact && error)
         *exact &= gateway_error_clear(document);
     if (error && ((cJSON_IsObject(error) || cJSON_IsArray(error)) ? error->child != NULL :
@@ -620,6 +647,11 @@ void geezer_service_test_set_transport(GeezerService *client, GeezerTestTranspor
 {
     client->transport = transport;
     client->transport_userdata = userdata;
+}
+
+void geezer_service_test_write_options(GeezerService *client, GeezerTestWriteOption observe)
+{
+    client->observe_write_option = observe;
 }
 
 void geezer_service_test_observe_headers(GeezerService *client,
@@ -3328,6 +3360,18 @@ guint geezer_service_quality_limits(GeezerService *service)
     return service && service->authenticated ? service->quality_limits : 0;
 }
 
+/* Consumes body. Never retry, even on a token error: a lost reply does not
+ * mean that the remote change didn't take effect. Auth and readback are reads. */
+static cJSON *dispatch_write(GeezerService *service, const char *method, cJSON *body,
+                             const char *token, struct write_status *status)
+{
+    service->write = status;
+    cJSON *doc = gateway_with_token(service, method, body, token, &status->exact, NULL);
+    service->write = NULL;
+    cJSON_Delete(body);
+    return doc;
+}
+
 static const char *listen_response_shape(const cJSON *value)
 {
     /* Diagnostic labels are fixed application text. Never include returned
@@ -3348,25 +3392,28 @@ typedef enum {
     LISTEN_FINAL_REPORT
 } ListenEvent;
 
-static gboolean listen_send(GeezerService *service, ListenEvent event,
-                            const cJSON *body, GError **error)
+static gboolean listen_send(GeezerService *service, ListenEvent event, cJSON *body, GError **error)
 {
     if (!body) {
         fail(service, "Cannot allocate the listening report");
         return operation_failed(service, error);
     }
-    cJSON *document = service_client_auth(service) == 0 ?
-        gateway(service, "log.listen", body) : NULL;
+    if (service_client_auth(service) < 0) {
+        cJSON_Delete(body);
+        return operation_failed(service, error);
+    }
+    struct write_status status = {0};
+    cJSON *document = dispatch_write(service, "log.listen", body, service->api_token, &status);
     if (!document) return operation_failed(service, error);
     const cJSON *result = field(document, "results");
     /* The gateway has already rejected explicit service errors. These two
      * event-specific result shapes were observed with an empty error array;
      * the final string is opaque and its contents are not interpreted.
      * Recognition does not independently verify history inclusion. */
-    bool acknowledged = cJSON_IsTrue(result) ||
+    bool acknowledged = status.exact && (cJSON_IsTrue(result) ||
         (cJSON_IsObject(result) && !result->child) ||
         (event == LISTEN_ANNOUNCEMENT && cJSON_IsFalse(result)) ||
-        (event == LISTEN_FINAL_REPORT && cJSON_IsString(result) && *string(result));
+        (event == LISTEN_FINAL_REPORT && cJSON_IsString(result) && *string(result)));
     if (!acknowledged)
         fail(service, "Deezer did not confirm the listening report; the account outcome is uncertain "
                       "(response=%s; error=%s; results=%s)",
@@ -3393,9 +3440,7 @@ gboolean geezer_service_announce_listen(GeezerService *service,
         "{\"next_media\":{\"media\":{\"id\":\"%s\",\"type\":\"song\"}}}", track_id);
     cJSON *body = geezer_json_parse(text);
     g_free(text);
-    gboolean success = listen_send(service, LISTEN_ANNOUNCEMENT, body, error);
-    cJSON_Delete(body);
-    return success;
+    return listen_send(service, LISTEN_ANNOUNCEMENT, body, error);
 }
 
 gboolean geezer_service_report_listen(GeezerService *service,
@@ -3429,9 +3474,7 @@ gboolean geezer_service_report_listen(GeezerService *service,
         report->shuffled ? "true" : "false", report->stream_id);
     cJSON *body = geezer_json_parse(text);
     g_free(text);
-    gboolean success = listen_send(service, LISTEN_FINAL_REPORT, body, error);
-    cJSON_Delete(body);
-    return success;
+    return listen_send(service, LISTEN_FINAL_REPORT, body, error);
 }
 
 GHashTable *geezer_service_favourites(GeezerService *service, GError **error)
@@ -3450,8 +3493,9 @@ GHashTable *geezer_service_favourites(GeezerService *service, GError **error)
 }
 
 gboolean geezer_service_set_favourite(GeezerService *service, const gchar *path,
-                                      gboolean favourite, GError **error)
+                                      gboolean favourite, gint *dispatched, GError **error)
 {
+    if (dispatched) *dispatched = FALSE;
     if (!begin_operation(service, error)) return FALSE;
     gchar *canonical = geezer_service_favourite_path(path);
     if (!canonical) {
@@ -3468,15 +3512,19 @@ gboolean geezer_service_set_favourite(GeezerService *service, const gchar *path,
             break;
         }
     cJSON *body = cJSON_CreateObject(), *document = NULL;
+    struct write_status status = {.dispatched = dispatched};
     gboolean success = FALSE;
     if (!body || !cJSON_AddStringToObject(body, kind->id_key, id))
         fail(service, "out of memory");
-    else if (service_client_auth(service) == 0)
-        document = gateway(service, favourite ? kind->add_method : kind->remove_method, body);
+    else if (service_client_auth(service) == 0) {
+        document = dispatch_write(service, favourite ? kind->add_method : kind->remove_method,
+                                  g_steal_pointer(&body), service->api_token, &status);
+
+    }
     cJSON_Delete(body);
     if (document) {
         const cJSON *result = field(document, "results");
-        if (!result || cJSON_IsNull(result))
+        if (!status.exact || !result || cJSON_IsNull(result))
             fail(service, "Deezer did not confirm the favourite change; refresh favourites to check its status");
         else if (cJSON_IsTrue(result)) success = TRUE;
         else if (!cancelled(service)) {
@@ -3497,6 +3545,7 @@ gboolean geezer_service_set_favourite(GeezerService *service, const gchar *path,
     g_free(canonical);
     return success && !cancelled(service) ? TRUE : operation_failed(service, error);
 }
+
 
 gboolean geezer_service_playlist_user_matches(GeezerService *service, const gchar *account_id)
 {
@@ -3597,16 +3646,6 @@ static cJSON *playlist_write_page(GeezerService *service, const char *account_id
     return playlist_page(service, pid, limit, exact);
 }
 
-/* Consumes body. Never retry, even on a token error: a lost reply does not
- * mean that the remote change didn't take effect. */
-static cJSON *dispatch_write(GeezerService *service, const char *method, cJSON *body, const char *token, bool *exact)
-{
-    service->sending_single_write = true;
-    cJSON *doc = gateway_with_token(service, method, body, token, exact, NULL);
-    service->sending_single_write = false;
-    cJSON_Delete(body);
-    return doc;
-}
 
 static int profile_flag(const cJSON *value)
 {
@@ -3673,10 +3712,9 @@ gboolean geezer_service_profile_privacy(GeezerService *service, const gchar *exp
             fail(service, "Cannot construct the profile privacy request");
             return operation_failed(service, error);
         }
-        bool exact = false;
-        cJSON *doc = dispatch_write(service, "user.setSettings", body, form, &exact);
-        const cJSON *result = single_field(doc, "results");
-        bool received = exact && field(doc, "error") && result && !cJSON_IsInvalid(result);
+        struct write_status status = {0};
+        cJSON *doc = dispatch_write(service, "user.setSettings", body, form, &status);
+        bool received = status.exact && field(doc, "error") && field(doc, "results");
         cJSON_Delete(doc);
         if (received && !cancelled(service)) state = read_profile_privacy(service, expected_user_id, &form);
         if (!received || state != requested || cancelled(service)) {
@@ -3690,18 +3728,18 @@ gboolean geezer_service_profile_privacy(GeezerService *service, const gchar *exp
 }
 
 static gboolean send_playlist_edit(GeezerService *service, const char *method, cJSON *body,
-                                   bool require_envelope, GError **error)
+                                    bool require_envelope, gint *dispatched, GError **error)
 {
     if (!body) {
         fail(service, "Cannot construct the playlist request");
         return operation_failed(service, error);
     }
-    bool exact = false;
-    cJSON *doc = dispatch_write(service, method, body, service->api_token, &exact);
+    struct write_status status = {.dispatched = dispatched};
+    cJSON *doc = dispatch_write(service, method, body, service->api_token, &status);
     /* app-web requires error + results, checks a truthy delete result and
      * rejects false for favourite edits. Accept only the explicit true case.
      * Keep the existing track-edit compatibility for an absent error field. */
-    bool ack = exact && (!require_envelope || field(doc, "error")) && cJSON_IsTrue(single_field(doc, "results"));
+    bool ack = status.exact && (!require_envelope || field(doc, "error")) && cJSON_IsTrue(field(doc, "results"));
     if (!ack && (doc || require_envelope)) fail(service, "Deezer did not confirm the playlist edit; refresh to check its status");
     cJSON_Delete(doc);
     return ack && !cancelled(service) ? TRUE : operation_failed(service, error);
@@ -3709,8 +3747,9 @@ static gboolean send_playlist_edit(GeezerService *service, const char *method, c
 
 gboolean geezer_service_edit_playlist_track(GeezerService *service, const gchar *account_id,
                                             const gchar *playlist_path, const gchar *track_path,
-                                            gboolean add, GError **error)
+                                            gboolean add, gint *dispatched, GError **error)
 {
+    if (dispatched) g_atomic_int_set(dispatched, FALSE);
     if (!begin_operation(service, error)) return FALSE;
     const char *pid = playlist_path_id(playlist_path);
     const char *tid = track_path && g_str_has_prefix(track_path, "/track/") ? track_path + strlen("/track/") : NULL;
@@ -3735,8 +3774,9 @@ gboolean geezer_service_edit_playlist_track(GeezerService *service, const gchar 
      * occurrence index). refreezer sends these tuples without web context. */
     g_autofree char *text = g_strdup_printf("{\"playlist_id\":\"%s\",\"songs\":[[\"%s\",0]]%s}",
                                         pid, tid, add ? ",\"offset\":-1" : "");
-    return send_playlist_edit(service, add ? "playlist.addSongs" : "playlist.deleteSongs", geezer_json_parse(text), false, error);
+    return send_playlist_edit(service, add ? "playlist.addSongs" : "playlist.deleteSongs", geezer_json_parse(text), false, dispatched, error);
 }
+
 
 gboolean geezer_service_manage_playlist(GeezerService *service, const gchar *account_id,
                                         const gchar *playlist_path, GeezerPlaylistAction action, GError **error)
@@ -3781,7 +3821,7 @@ gboolean geezer_service_manage_playlist(GeezerService *service, const gchar *acc
         cJSON_Delete(body);
         body = NULL;
     }
-    return send_playlist_edit(service, method, body, true, error);
+    return send_playlist_edit(service, method, body, true, NULL, error);
 }
 
 static bool playlist_title_valid(const char *title)
@@ -3822,10 +3862,10 @@ gchar *geezer_service_create_playlist(GeezerService *service, const char *expect
         operation_failed(service, error);
         return NULL;
     }
-    bool exact = false;
-    cJSON *doc = dispatch_write(service, "playlist.create", body, service->api_token, &exact);
+    struct write_status status = {0};
+    cJSON *doc = dispatch_write(service, "playlist.create", body, service->api_token, &status);
     char buf[33];
-    const char *id = exact && field(doc, "error") ? decimal_id(single_field(doc, "results"), buf) : "";
+    const char *id = status.exact && field(doc, "error") ? decimal_id(field(doc, "results"), buf) : "";
     gchar *result = *id && strcmp(id, service->loved_id) && !cancelled(service) ? g_strdup(id) : NULL;
     cJSON_Delete(doc);
     if (!result) {

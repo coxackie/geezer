@@ -146,10 +146,12 @@ snapshot. A track removal needs exactly one matching ID in a complete response
 of at most 1,000 tracks. Refuse ambiguous duplicates rather than guessing which
 one to remove. Unfollowing another listener’s playlist is not deleting it.
 
-A lost response does not prove a write failed. Refresh the read after playlist
-management, never replay the mutation. Do not let an old read restore stale
-actions. Keep a removed favourite in the current view until refresh or revisit:
-changing membership is not a licence to shift the offsets underneath a selection.
+A lost response does not prove a write failed. Send side effects once on a
+fresh connection. After dispatch, even an unconfirmed edit can invalidate
+playlist offsets. Refresh the read, never replay the mutation. Do not let an
+old read restore stale actions. Keep a removed favourite in the current view
+until refresh or revisit: changing membership is not a licence to shift the
+offsets underneath a selection.
 
 ## Playback and queue identity
 

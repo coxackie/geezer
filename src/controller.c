@@ -11,6 +11,7 @@
  * or catalogue directly. Generation checks reject obsolete replies, while
  * admission limits keep cancellation from growing a backlog of live tasks. */
 typedef struct _FavouriteJob FavouriteJob;
+typedef struct _PlaylistJob PlaylistJob;
 typedef struct _Job Job;
 typedef struct {
     guint admitted; /* Running plus finished work awaiting main-context delivery. */
@@ -76,6 +77,7 @@ struct _GeezerController {
     GHashTable *favourites, *favourite_pending, *favourite_unknown;
     GCancellable *favourite_cancel;
     GCancellable *playlist_write_cancel; /* Occupied until delivery returns, even after cancellation. */
+    PlaylistJob *playlist_edit; /* Track edits only; borrowed until finish_playlist_job. */
     guint playlist_write_signal, playlists_signal; /* Nonzero during the respective account-bound emission. */
     GCancellable *playlists_cancel, *profile_cancel, *home_albums_cancel, *credits_cancel;
     GeezerProfilePrivacy profile_privacy;
@@ -119,6 +121,7 @@ struct _GeezerController {
     gint64 hearing_from_us; /* If enabled mid-track, exclude audio heard before opt-in. */
     GeezerRepeat repeat;
 #ifdef GEEZER_TESTING
+    GeezerTestWriteOption test_favourite_options;
     GeezerTestTransport test_transport;
     gpointer test_data;
 #endif
@@ -145,7 +148,7 @@ struct _Job {
     GeezerArtistPane pane;
     guint pane_pages_left; /* Bounds automatic continuations even if the provider returns tiny pages. */
     gchar *text; /* Artist biography or track credits, owned until delivery. */
-    gsize restore_entries, restore_releases, artist_notice_length;
+    gsize restore_entries, restore_releases, first_page_length, artist_notice_length;
     GeezerReleaseOrder release_order;
     gchar *release_cursor; /* Owned request input, distinct from the result's next cursor. */
     guint selected_index, quality_limits;
@@ -172,15 +175,17 @@ struct _FavouriteJob {
     guint64 account_generation, generation;
     GeezerConfig config;
     gchar *path; /* NULL denotes a complete membership refresh. */
-    gboolean favourite, local_rejection;
+    gboolean favourite, dispatched;
     GHashTable *snapshot;
 #ifdef GEEZER_TESTING
+    GeezerTestWriteOption test_favourite_options;
     GeezerTestTransport test_transport;
     gpointer test_data;
 #endif
 };
 
 static gint library_kind(const gchar *path);
+static gboolean playlist_edit_dispatched(GeezerController *self, const gchar *path);
 static void select_index(GeezerController *self, guint index, gboolean active,
                          gboolean paused);
 static void select_index_at(GeezerController *self, guint index, gboolean active,
@@ -1239,6 +1244,7 @@ static gboolean restore_remaining_pages(GeezerService *service, Job *job,
 {
     /* A fresh dynamic batch has no stable continuation to reconstruct. */
     if (dynamic_collection(job->path)) return TRUE;
+    job->first_page_length = job->listing.length;
     while (job->listing.has_more && job->listing.length < job->restore_entries) {
         if (g_cancellable_set_error_if_cancelled(cancellable, error)) return FALSE;
         GeezerListing page = {0};
@@ -2354,6 +2360,10 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
         }
     }
     if (job->kind == JOB_BROWSE) {
+        /* A page can already reflect a change whose reply is still in flight. */
+        if (playlist_edit_dispatched(self, job->path)) job->playlist_edited = TRUE;
+        if (job->playlist_edited && (job->append || job->find_entries))
+            self->listing.edited = self->listing.has_more = TRUE;
         /* An empty page advertising more cannot advance an offset. */
         gboolean failed = !ok || (!job->listing.length && job->listing.has_more);
         if (job->append) self->listing.more_failed = failed;
@@ -2364,7 +2374,7 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
             /* Ordinary scrolling can still publish the successfully fetched tail. */
             if (self->listing.saved_total) self->listing.saved_retry = failed;
             else self->listing.more_failed = failed;
-            if (!failed) {
+            if (!failed && !job->playlist_edited) {
                 clear_restore_notice(&self->listing);
                 remember_titles(self, &job->listing);
                 append_browse_page(&self->listing, &job->listing, job->path, TRUE);
@@ -2478,6 +2488,18 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
             break;
         }
         if (job->playlist_header_stale) job->listing.playlist_owned = job->listing.playlist_foreign = FALSE;
+        gint kind = library_kind(job->path);
+        gboolean edited = job->playlist_edited || (kind >= 0 && job->library_epoch != self->library_epoch[kind]);
+        if (edited && job->restore && job->listing.offset_pages && job->listing.length > job->first_page_length) {
+            /* A single restore can span the edit. Only the first response is
+             * independent of offsets calculated from the previous pages. */
+            GeezerListing old = {.entries = job->listing.entries, .length = job->listing.length};
+            gsize bytes = job->first_page_length * sizeof *old.entries;
+            job->listing.entries = g_memdup2(old.entries, bytes);
+            job->listing.length = job->first_page_length;
+            memset(old.entries, 0, bytes); /* The published prefix owns these fields now. */
+            geezer_listing_clear(&old);
+        }
         if (job->append && self->listing.edited && self->listing.offset_pages) {
             /* This offset was chosen before the edit. Keep the prefix and its
              * continuation available instead of publishing a mixed page. */
@@ -2485,7 +2507,6 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
             break;
         }
 
-        gint kind = library_kind(job->path);
         if (!job->append && job->listing.title) {
             g_free(job->source_title);
             job->source_title = g_strdup(job->listing.title);
@@ -2519,8 +2540,7 @@ static void apply_job_result(GObject *source, GAsyncResult *result, gpointer unu
         if (!strcmp(job->path, "/")) enrich_home(self);
         index_search_playlists(self, job->append ? job->offset : 0);
         /* An intervening edit can invalidate even a previous end marker. */
-        if (job->playlist_edited || (kind >= 0 && job->library_epoch != self->library_epoch[kind]))
-            self->listing.edited = self->listing.has_more = TRUE;
+        if (edited) self->listing.edited = self->listing.has_more = TRUE;
         g_signal_emit(self, signals[LISTING_CHANGED], 0);
         break;
     }
@@ -2757,18 +2777,26 @@ gboolean geezer_controller_ensure_playlists(GeezerController *self)
 /* Unlike replaceable reads or FIFO batches there is no pending playlist write.
  * The task owns its inputs and result; only its main-context callback releases
  * admission. Cancellation cannot retract a write already sent to Deezer. */
-typedef struct {
+struct _PlaylistJob {
     GeezerConfig config;
     guint64 account_generation;
     gchar *account_id, *track_path, *playlist_path;
     GeezerPlaylistAction action;
+    gint dispatched; /* Atomic; the worker otherwise owns its results until delivery. */
     gchar *title, *description; /* Create only; track_path may also supply its initial track. */
     GeezerPlaylistVisibility visibility;
 #ifdef GEEZER_TESTING
     GeezerTestTransport transport;
     gpointer transport_data;
 #endif
-} PlaylistJob;
+};
+
+static gboolean playlist_edit_dispatched(GeezerController *self, const gchar *path)
+{
+    PlaylistJob *job = self->playlist_edit;
+    return job && job->account_generation == self->account_generation && !g_cancellable_is_cancelled(self->playlist_write_cancel) &&
+        !strcmp(job->playlist_path, path) && g_atomic_int_get(&job->dispatched);
+}
 
 static void playlist_job_free(gpointer data)
 {
@@ -2798,21 +2826,26 @@ static void run_playlist_job(GTask *task, gpointer source, gpointer data, GCance
             job->description, job->visibility, job->track_path, &error);
         if (id) job->playlist_path = g_strconcat("/playlist/", id, NULL);
         ok = id != NULL;
-    } else if (job->action == GEEZER_PLAYLIST_ADD_TRACK || job->action == GEEZER_PLAYLIST_REMOVE_TRACK)
-        ok = geezer_service_edit_playlist_track(service, job->account_id, job->playlist_path, job->track_path,
-                                                job->action == GEEZER_PLAYLIST_ADD_TRACK, &error);
-    else ok = geezer_service_manage_playlist(service, job->account_id, job->playlist_path, job->action, &error);
+    } else if (job->action == GEEZER_PLAYLIST_ADD_TRACK || job->action == GEEZER_PLAYLIST_REMOVE_TRACK) {
+        ok = geezer_service_edit_playlist_track(service, job->account_id, job->playlist_path,
+            job->track_path, job->action == GEEZER_PLAYLIST_ADD_TRACK, &job->dispatched, &error);
+    } else ok = geezer_service_manage_playlist(service, job->account_id, job->playlist_path, job->action, &error);
     geezer_service_free(service);
     if (error) g_task_return_error(task, error);
     else g_task_return_boolean(task, ok);
 }
 
-/* The service currently uses G_IO_ERROR_FAILED for both preflight and write
- * failures. Match only known service literals; never present transport text. */
+/* Translate known diagnostics for presentation only. Never expose transport
+ * text or infer dispatch from it, even if it resembles a preflight refusal. */
 static const gchar *playlist_failure(const PlaylistJob *job, const GError *error)
 {
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_FAILED)) {
         const gchar *reason = error->message;
+        if (job->dispatched) {
+            if (!strcmp(reason, "Deezer rejected the playlist.addSongs request") || !strcmp(reason, "Deezer rejected the playlist.deleteSongs request"))
+                return "Deezer rejected the playlist change; refresh the playlist to check.";
+            return "The playlist change could not be confirmed. Refresh the playlist to check.";
+        }
         if (!strcmp(reason, "Cannot verify the playlist account") || !strcmp(reason, "The playlist account has changed"))
             return "The playlist account could not be verified. Reconnect your account before trying again.";
         if (!strcmp(reason, "Cannot verify this playlist as an editable playlist you own"))
@@ -2823,8 +2856,6 @@ static const gchar *playlist_failure(const PlaylistJob *job, const GError *error
             return "No change was sent. Refresh My Playlists to check whether you follow this playlist.";
         if (job->action == GEEZER_PLAYLIST_REMOVE_TRACK && !strcmp(reason, "Removal requires one matching song in a complete playlist of at most 1000 tracks"))
             return "Nothing was removed. The track must appear exactly once in a complete playlist of at most 1,000 tracks.";
-        if (!strcmp(reason, "Deezer rejected the playlist.addSongs request") || !strcmp(reason, "Deezer rejected the playlist.deleteSongs request"))
-            return "Deezer rejected the playlist change; refresh the playlist to check.";
     }
     if (job->action == GEEZER_PLAYLIST_CREATE)
         return "Playlist creation could not be confirmed. Check My Playlists before trying again.";
@@ -2869,25 +2900,27 @@ static void finish_playlist_job(GObject *source, GAsyncResult *result, gpointer 
     g_autoptr(GError) error = NULL;
     gboolean ok = g_task_propagate_boolean(task, &error);
     g_assert(self->playlist_write_cancel == g_task_get_cancellable(task));
+    self->playlist_edit = NULL;
     if (!self->shutting_down && self->authenticated && !g_cancellable_is_cancelled(self->playlist_write_cancel) &&
         job->account_generation == self->account_generation && !g_strcmp0(job->account_id, self->account_id)) {
         gboolean managed = job->action != GEEZER_PLAYLIST_ADD_TRACK && job->action != GEEZER_PLAYLIST_REMOVE_TRACK;
         if (managed) refresh_managed_playlists(self, job);
-        /* Invalidating a visible menu can synchronously replace the account. */
-        if (g_cancellable_is_cancelled(self->playlist_write_cancel)) goto done;
-        self->playlist_write_signal = signals[!ok ? PLAYLIST_ERROR : managed ? PLAYLIST_MANAGED : PLAYLIST_TRACK_EDITED];
-        if (!ok) g_signal_emit(self, self->playlist_write_signal, 0, playlist_failure(job, error));
-        else if (managed) g_signal_emit(self, self->playlist_write_signal, 0, job->playlist_path, (gint)job->action);
-        else {
+        else if (job->dispatched) {
             invalidate_playlist_buffer(self);
+            /* A lost reply can shift the same offsets as a confirmed edit. */
             if (!g_strcmp0(job->playlist_path, self->path)) {
                 self->listing.edited = self->listing.has_more = TRUE;
                 if (self->find_pages) cancel_continuation(self);
             }
             if (self->reading_page && !strcmp(job->playlist_path, self->reading_page->path))
                 self->reading_page->playlist_edited = TRUE;
-            g_signal_emit(self, self->playlist_write_signal, 0, job->playlist_path, job->action == GEEZER_PLAYLIST_ADD_TRACK);
         }
+        /* Invalidating a visible menu can synchronously replace the account. */
+        if (g_cancellable_is_cancelled(self->playlist_write_cancel)) goto done;
+        self->playlist_write_signal = signals[!ok ? PLAYLIST_ERROR : managed ? PLAYLIST_MANAGED : PLAYLIST_TRACK_EDITED];
+        if (!ok) g_signal_emit(self, self->playlist_write_signal, 0, playlist_failure(job, error));
+        else if (managed) g_signal_emit(self, self->playlist_write_signal, 0, job->playlist_path, (gint)job->action);
+        else g_signal_emit(self, self->playlist_write_signal, 0, job->playlist_path, job->action == GEEZER_PLAYLIST_ADD_TRACK);
         self->playlist_write_signal = 0;
     }
 done:
@@ -2952,6 +2985,8 @@ static gboolean start_playlist_write(GeezerController *self, PlaylistJob *job)
 {
     if (!job) return FALSE;
     self->playlist_write_cancel = g_cancellable_new();
+    if (job->action == GEEZER_PLAYLIST_ADD_TRACK || job->action == GEEZER_PLAYLIST_REMOVE_TRACK)
+        self->playlist_edit = job;
     GTask *task = g_task_new(self, self->playlist_write_cancel, finish_playlist_job, NULL);
     g_task_set_task_data(task, job, playlist_job_free);
     g_task_run_in_thread(task, run_playlist_job);
@@ -3022,6 +3057,7 @@ static FavouriteJob *new_favourite_job(GeezerController *self)
     job->generation = self->favourite_generation;
     job->config.arl = g_strdup(self->config.arl);
 #ifdef GEEZER_TESTING
+    job->test_favourite_options = self->test_favourite_options;
     job->test_transport = self->test_transport;
     job->test_data = self->test_data;
 #endif
@@ -3058,13 +3094,14 @@ static void run_favourite_job(GTask *task, gpointer source, gpointer data,
     GError *error = NULL;
     GeezerService *service = geezer_service_new(job->config.arl, NULL, cancellable);
 #ifdef GEEZER_TESTING
-    if (job->test_transport)
+    if (service) geezer_service_test_write_options(service, job->test_favourite_options);
+    if (service && job->test_transport)
         geezer_service_test_set_transport(service, job->test_transport, job->test_data);
 #endif
     gboolean ok;
-    if (job->path)
-        ok = geezer_service_set_favourite(service, job->path, job->favourite, &error);
-    else {
+    if (job->path) {
+        ok = geezer_service_set_favourite(service, job->path, job->favourite, &job->dispatched, &error);
+    } else {
         job->snapshot = geezer_service_favourites(service, &error);
         ok = job->snapshot != NULL;
     }
@@ -3090,12 +3127,12 @@ static void finish_favourite_job(GObject *source, GAsyncResult *result, gpointer
     if (current && job->path) {
         g_hash_table_remove(self->favourite_pending, job->path);
         /* Even an unconfirmed dispatched write may have shifted offsets. */
-        if (!job->local_rejection) invalidate_library(self, favourite_kind(job->path));
+        if (job->dispatched) invalidate_library(self, favourite_kind(job->path));
         if (ok) {
             if (job->favourite) g_hash_table_add(self->favourites, g_strdup(job->path));
             else g_hash_table_remove(self->favourites, job->path);
             g_hash_table_remove(self->favourite_unknown, job->path);
-        } else if (job->local_rejection) {
+        } else if (!job->dispatched) {
             notice = g_strdup(error ? error->message : "The favourite change was not sent.");
         } else {
             /* The server may have applied a write before its response was
@@ -3149,7 +3186,6 @@ static void start_favourite_job(GeezerController *self)
      * bound or discard an already confirmed remote change. */
     if (job->path && job->favourite && !g_hash_table_contains(self->favourites, job->path) &&
         g_hash_table_size(self->favourites) >= GEEZER_FAVOURITES_MAX_ITEMS) {
-        job->local_rejection = TRUE;
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
             "Favourites reached the %u-entry limit while refreshing. This change was not sent to Deezer.",
             GEEZER_FAVOURITES_MAX_ITEMS);
@@ -3692,7 +3728,7 @@ static void browse_page(GeezerController *self, const gchar *path, gboolean more
     if (self->shutting_down || self->session_mutating || !path || (guint)order >= GEEZER_RELEASE_ORDER_COUNT) return;
     if (!self->authenticated) { report(self, "Connect your account to browse Deezer."); return; }
     if (more && (!self->listing.has_more || self->browsing)) return;
-    if (more && self->listing.length >= GEEZER_BROWSE_LIMIT) {
+    if (more && !self->listing.edited && self->listing.length >= GEEZER_BROWSE_LIMIT) {
         report(self, "This view has reached its 10,000-item limit. Narrow your search."); return;
     }
     /* A suggestion's borrowed path may be the caller's input. Copy it before
@@ -4725,6 +4761,11 @@ void geezer_controller_test_read_counts(GeezerController *self,
     if (admitted) *admitted = lane->admitted;
     if (pending) *pending = lane->pending != NULL;
     if (idle) *idle = lane->idle != NULL;
+}
+
+void geezer_controller_test_favourite_write_options(GeezerController *self, GeezerTestWriteOption observe)
+{
+    self->test_favourite_options = observe;
 }
 
 void geezer_controller_test_set_transport(GeezerController *self,

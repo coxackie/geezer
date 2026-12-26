@@ -18,6 +18,8 @@ static const gchar catalogue_url[] = "https://pipe.deezer.com/api";
 typedef struct {
     guint calls;
     guint authentications;
+    guint fresh_connect, http11;
+    CURLoption reject_option;
     guint media_requests;
     guint playlist_requests;
     gsize last_offset;
@@ -780,7 +782,8 @@ static void test_profile_privacy_roundtrip(void)
         {NULL, PRIVACY_PROFILE(PRIVACY_USER KID("true") "," SOCIAL("false"))},
         {NULL, PRIVATE_PROFILE}, {SET_SOCIAL("1"), PRIVACY_ACK},
         {NULL, FORM_PROFILE("", PRIVACY_USER KID("false") "," SOCIAL("true"))},
-        {NULL, PUBLIC_PROFILE}, {SET_SOCIAL("0"), PRIVACY_ACK}, {NULL, PRIVATE_PROFILE}
+        /* A present payload is not proof: only the same-account readback confirms privacy. */
+        {NULL, PUBLIC_PROFILE}, {SET_SOCIAL("0"), "{\"error\":[],\"results\":null}"}, {NULL, PRIVATE_PROFILE}
     };
     PrivacyFixture f = {.steps = steps, .length = G_N_ELEMENTS(steps)};
     GeezerService *s = privacy_service(&f);
@@ -5526,7 +5529,7 @@ static void test_playlist_menu(void)
     geezer_listing_clear(&listing);
     g_assert_cmpuint(f.headers, ==, 0); /* No detail request per picker row. */
     f.header = "{\"PLAYLIST_ID\":81,\"PARENT_USER_ID\":43,\"TYPE\":0}";
-    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL, NULL));
     g_assert_cmpuint(f.profiles, ==, 1);
     g_assert_cmpuint(f.headers, ==, 1); /* Rechecked for the explicit edit only. */
     g_assert_cmpuint(f.adds + f.removes, ==, 0);
@@ -5674,7 +5677,7 @@ static void test_playlist_ownership(void)
         for (int remove = 0; remove <= 1; ++remove) {
             f.remove = remove;
             g_assert_cmpint(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID,
-                !remove, NULL), ==, cases[i].own);
+                !remove, NULL, NULL), ==, cases[i].own);
         }
         g_assert_cmpuint(f.adds, ==, cases[i].own);
         g_assert_cmpuint(f.removes, ==, cases[i].own);
@@ -5697,15 +5700,15 @@ static void test_playlist_complete_song(void)
     GeezerService *service = edit_service(&f, NULL);
     for (guint i = 0; i < G_N_ELEMENTS(bad); ++i) {
         f.songs = bad[i];
-        g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL));
+        g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL, NULL));
     }
     g_autoptr(GString) many = g_string_new("{\"total\":1001,\"data\":[{\"SNG_ID\":\"" EDIT_ID "\"}");
     for (guint i = 0; i < 1000; ++i) g_string_append(many, ",{\"SNG_ID\":9}");
     f.songs = g_string_append(many, "]}")->str;
-    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL, NULL));
     f.header = "{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"nb_tracks\":3}";
     f.songs = "{\"data\":" EDIT_ROWS "}";
-    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL, NULL));
     g_assert_cmpuint(f.adds + f.removes, ==, 0);
     geezer_service_free(service);
 }
@@ -5724,7 +5727,7 @@ static void test_playlist_header_counts(void)
         g_autofree gchar *header = g_strdup_printf("{\"PLAYLIST_ID\":81," EDIT_OWNER ",%s}", cases[i].counts);
         EditFixture f = {.remove = TRUE, .header = header};
         GeezerService *service = edit_service(&f, NULL);
-        gboolean removed = geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL);
+        gboolean removed = geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, FALSE, NULL, NULL);
         g_assert_cmpuint(f.removes, ==, cases[i].safe);
         g_assert_cmpint(removed, ==, cases[i].safe);
         geezer_service_free(service);
@@ -5738,15 +5741,15 @@ static void test_playlist_account_and_paths(void)
     const char *paths[][2] = {{"/loved", "/track/9"}, {"/playlist/081", "/track/9"},
         {"/playlist/81", "/album/9"}, {"/playlist/81", "/track/9,10"}, {"/playlist/81", "/track/0"}};
     for (guint i = 0; i < G_N_ELEMENTS(paths); ++i)
-        g_assert_false(geezer_service_edit_playlist_track(service, "42", paths[i][0], paths[i][1], TRUE, NULL));
+        g_assert_false(geezer_service_edit_playlist_track(service, "42", paths[i][0], paths[i][1], TRUE, NULL, NULL));
     g_assert_cmpuint(f.common.calls, ==, 0);
-    g_assert_false(geezer_service_edit_playlist_track(service, "43", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "43", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL, NULL));
     g_assert_cmpuint(f.headers, ==, 0);
     f.expected_pid = "55";
     f.header = "{\"PLAYLIST_ID\":55," EDIT_OWNER "}";
-    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/55", "/track/" EDIT_ID, TRUE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/55", "/track/" EDIT_ID, TRUE, NULL, NULL));
     f.expected_pid = NULL;
-    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL, NULL));
     geezer_service_free(service);
     f.header = NULL;
     const char *users[] = {"\"USER_ID\":43,\"LOVEDTRACKS_ID\":55", "\"USER_ID\":42,\"LOVEDTRACKS_ID\":81",
@@ -5760,10 +5763,10 @@ static void test_playlist_account_and_paths(void)
         g_assert_true(geezer_service_authenticate(service, NULL, NULL));
         f.user_data = reply;
         g_assert_false(geezer_service_edit_playlist_track(service, geezer_service_account_id(service),
-            "/playlist/81", "/track/" EDIT_ID, TRUE, NULL));
+            "/playlist/81", "/track/" EDIT_ID, TRUE, NULL, NULL));
         geezer_service_free(service);
         GeezerService *fresh = edit_service(&f, NULL);
-        g_assert_false(geezer_service_edit_playlist_track(fresh, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL));
+        g_assert_false(geezer_service_edit_playlist_track(fresh, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL, NULL));
         geezer_service_free(fresh);
         g_assert_cmpuint(f.headers, ==, headers);
     }
@@ -5772,7 +5775,7 @@ static void test_playlist_account_and_paths(void)
     f.user_data = "{\"error\":false,\"results\":{\"checkForm\":\"ok\",\"USER\":{\"USER_ID\":42,\"LOVEDTRACKS_ID\":55}}}";
     service = edit_service(&f, NULL);
     g_assert_true(geezer_service_authenticate(service, NULL, NULL));
-    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL));
+    g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, NULL, NULL));
     g_assert_cmpuint(f.adds + f.removes, ==, 0);
     geezer_service_free(service);
 
@@ -5812,7 +5815,7 @@ static void test_playlist_write_ack(void)
             f.ack = ack[i]; f.lose_ack = !ack[i];
             g_autoptr(GError) error = NULL;
             g_assert_cmpint(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID,
-                !remove, &error), ==, i < 3);
+                !remove, NULL, &error), ==, i < 3);
             if (i < 3) g_assert_no_error(error);
             else {
                 g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
@@ -5834,7 +5837,10 @@ static void test_playlist_cancellation(void)
         EditFixture f = {.cancel_header = after_write ? NULL : cancel, .cancel_write = after_write ? cancel : NULL};
         GeezerService *service = edit_service(&f, cancel);
         g_autoptr(GError) error = NULL;
-        g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID, TRUE, &error));
+        gint dispatched = FALSE;
+        g_assert_false(geezer_service_edit_playlist_track(service, "42", "/playlist/81", "/track/" EDIT_ID,
+                                                         TRUE, &dispatched, &error));
+        g_assert_cmpint(g_atomic_int_get(&dispatched), ==, after_write);
         g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
         g_assert_cmpuint(f.adds, ==, after_write);
         g_assert_false(geezer_service_rebind(service, token, NULL, NULL));
@@ -6284,7 +6290,7 @@ static void test_favourite_path_validation(void)
     for (guint i = 0; i < G_N_ELEMENTS(invalid); ++i) {
         GError *error = NULL;
         g_assert_null(geezer_service_favourite_path(invalid[i]));
-        g_assert_false(geezer_service_set_favourite(service, invalid[i], TRUE, &error));
+        g_assert_false(geezer_service_set_favourite(service, invalid[i], TRUE, NULL, &error));
         g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
         g_clear_error(&error);
     }
@@ -6507,7 +6513,7 @@ static void test_favourite_write_acknowledgements(void)
     GError *error = NULL;
     for (guint kind = 0; kind < G_N_ELEMENTS(paths); ++kind) {
         for (guint saved = 0; saved < 2; ++saved) {
-            g_assert_true(geezer_service_set_favourite(service, paths[kind], saved, &error));
+            g_assert_true(geezer_service_set_favourite(service, paths[kind], saved, NULL, &error));
             g_assert_no_error(error);
             g_assert_cmpstr(fixture.last_method, ==, methods[kind][saved]);
             g_assert_cmpstr(fixture.last_id, ==, "17");
@@ -6515,7 +6521,7 @@ static void test_favourite_write_acknowledgements(void)
         }
     }
     g_assert_true(geezer_service_set_favourite(service,
-        "/track/12345678901234567890123456789012", TRUE, &error));
+        "/track/12345678901234567890123456789012", TRUE, NULL, &error));
     g_assert_cmpstr(fixture.last_id, ==, "12345678901234567890123456789012");
     g_assert_cmpuint(fixture.writes, ==, 7);
     for (guint i = 0; i < G_N_ELEMENTS(fixture.reads); ++i) g_assert_cmpuint(fixture.reads[i], ==, 0);
@@ -6530,9 +6536,9 @@ static void test_favourite_write_readback(void)
     const gchar *paths[] = {"/track/17", "/album/17", "/artist/17"};
     GError *error = NULL;
     for (guint kind = 0; kind < G_N_ELEMENTS(paths); ++kind) {
-        g_assert_true(geezer_service_set_favourite(service, paths[kind], TRUE, &error));
+        g_assert_true(geezer_service_set_favourite(service, paths[kind], TRUE, NULL, &error));
         g_assert_no_error(error);
-        g_assert_true(geezer_service_set_favourite(service, paths[kind], FALSE, &error));
+        g_assert_true(geezer_service_set_favourite(service, paths[kind], FALSE, NULL, &error));
         g_assert_no_error(error);
         g_assert_cmpuint(fixture.reads[kind], ==, 2);
         for (guint later = kind + 1; later < G_N_ELEMENTS(paths); ++later)
@@ -6540,11 +6546,11 @@ static void test_favourite_write_readback(void)
     }
     /* false/0 can acknowledge an idempotent change; membership decides. */
     fixture.write_reply = "{\"results\":false}";
-    g_assert_true(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+    g_assert_true(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
     fixture.apply_write = FALSE;
-    g_assert_true(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+    g_assert_true(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
     fixture.write_reply = "{\"results\":0}";
-    g_assert_false(geezer_service_set_favourite(service, "/track/17", FALSE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/track/17", FALSE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
     g_clear_error(&error);
     g_assert_cmpuint(fixture.writes, ==, 9); /* No mutation was retried. */
@@ -6553,7 +6559,7 @@ static void test_favourite_write_readback(void)
     fixture = (FavouriteFixture){.apply_write = TRUE, .totals = {103, 0, 0},
         .write_reply = "{\"results\":{\"changed\":1}}"};
     service = new_favourite_fixture(&fixture, NULL);
-    g_assert_true(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+    g_assert_true(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
     g_assert_no_error(error);
     g_assert_cmpuint(fixture.reads[0], ==, 2); /* Confirmation follows all pages. */
     g_assert_cmpuint(fixture.writes, ==, 1);
@@ -6576,7 +6582,7 @@ static void test_favourite_short_page(void)
             .short_first = TRUE, .paging = {cases[i].first, cases[i].second}, .write_reply = "{\"results\":false}"};
         GeezerService *service = new_favourite_fixture(&fixture, NULL);
         g_autoptr(GError) error = NULL;
-        g_assert_false(geezer_service_set_favourite(service, "/track/17", FALSE, &error));
+        g_assert_false(geezer_service_set_favourite(service, "/track/17", FALSE, NULL, &error));
         g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
         g_assert_cmpuint(fixture.writes, ==, 1);
         g_assert_cmpuint(fixture.reads[0], ==, cases[i].reads);
@@ -6589,12 +6595,18 @@ static void test_favourite_write_errors(void)
 {
     const gchar *replies[] = {"not-json", "{}", "{\"results\":null}",
         "{\"error\":{\"rejected\":\"private-CANARY\"},\"results\":true}",
-        "{\"error\":1,\"results\":true}"};
+        "{\"error\":1,\"results\":true}",
+        "{\"error\":[],\"error\":[\"private-CANARY\"],\"results\":true}",
+        "{\"error\":[1],\"error\":[],\"results\":true}",
+        "{\"error\":[],\"error\":{},\"results\":true}",
+        "{\"results\":true,\"results\":false}", "{\"results\":false,\"results\":true}",
+        "{\"results\":true,\"res\\u0075lts\":true}", "{\"results\\u0000x\":true}",
+        "{\"error\":\"\\u0000private-CANARY\",\"results\":true}", "{\"error\":null,\"results\":true}"};
     for (guint i = 0; i < G_N_ELEMENTS(replies); ++i) {
         FavouriteFixture fixture = {.write_reply = replies[i]};
         GeezerService *service = new_favourite_fixture(&fixture, NULL);
         GError *error = NULL;
-        g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+        g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
         g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
         g_assert_null(strstr(error->message, "CANARY"));
         g_assert_null(strstr(error->message, token));
@@ -6606,7 +6618,7 @@ static void test_favourite_write_errors(void)
     FavouriteFixture fixture = {.transport_failure = TRUE, .apply_write = TRUE};
     GeezerService *service = new_favourite_fixture(&fixture, NULL);
     GError *error = NULL;
-    g_assert_false(geezer_service_set_favourite(service, "/album/17", TRUE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/album/17", TRUE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
     g_clear_error(&error);
     g_assert_true(fixture.saved[1]); /* Remote effect despite a lost response. */
@@ -6617,7 +6629,7 @@ static void test_favourite_write_errors(void)
     fixture = (FavouriteFixture){.apply_write = TRUE, .write_reply = "{\"results\":{}}",
                                  .reject_kind = 1};
     service = new_favourite_fixture(&fixture, NULL);
-    g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
     g_assert_null(strstr(error->message, "CANARY"));
     g_clear_error(&error);
@@ -6628,7 +6640,7 @@ static void test_favourite_write_errors(void)
 
     fixture = (FavouriteFixture){.common = {.reject_auth = TRUE}};
     service = new_favourite_fixture(&fixture, NULL);
-    g_assert_false(geezer_service_set_favourite(service, "/artist/17", TRUE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/artist/17", TRUE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
     g_clear_error(&error);
     g_assert_cmpuint(fixture.writes, ==, 0);
@@ -6637,7 +6649,7 @@ static void test_favourite_write_errors(void)
     GCancellable *cancel = g_cancellable_new();
     fixture = (FavouriteFixture){.cancel_write = cancel, .apply_write = TRUE};
     service = new_favourite_fixture(&fixture, cancel);
-    g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
     g_clear_error(&error);
     g_assert_cmpuint(fixture.writes, ==, 1);
@@ -6645,7 +6657,7 @@ static void test_favourite_write_errors(void)
     clear_favourite_fixture(&fixture, service);
     fixture = (FavouriteFixture){0};
     service = new_favourite_fixture(&fixture, cancel);
-    g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/track/17", TRUE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
     g_clear_error(&error);
     g_assert_cmpuint(fixture.common.calls, ==, 0);
@@ -6655,7 +6667,7 @@ static void test_favourite_write_errors(void)
     fixture = (FavouriteFixture){.cancel_read = cancel, .apply_write = TRUE,
                                  .write_reply = "{\"results\":{}}"};
     service = new_favourite_fixture(&fixture, cancel);
-    g_assert_false(geezer_service_set_favourite(service, "/artist/17", TRUE, &error));
+    g_assert_false(geezer_service_set_favourite(service, "/artist/17", TRUE, NULL, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
     g_clear_error(&error);
     g_assert_cmpuint(fixture.writes, ==, 1);
@@ -6744,6 +6756,76 @@ static void assert_listen_string(const cJSON *object, const gchar *key, const gc
     const cJSON *field = cJSON_GetObjectItemCaseSensitive(object, key);
     g_assert_true(cJSON_IsString(field));
     g_assert_cmpstr(field->valuestring, ==, value);
+}
+
+static gboolean observe_write_option(gpointer userdata, CURLoption option, long value)
+{
+    Fixture *f = userdata; /* All four transports embed Fixture first. */
+    if (option == CURLOPT_FRESH_CONNECT) {
+        g_assert_cmpint(value, ==, 1L);
+        ++f->fresh_connect;
+    } else {
+        g_assert_cmpint(option, ==, CURLOPT_HTTP_VERSION);
+        g_assert_cmpint(value, ==, CURL_HTTP_VERSION_1_1);
+        ++f->http11;
+    }
+    return option != f->reject_option;
+}
+
+static void test_single_attempt_writes(void)
+{
+    const CURLoption failures[] = {0, CURLOPT_FRESH_CONNECT, CURLOPT_HTTP_VERSION};
+    for (guint i = 0; i < G_N_ELEMENTS(failures); ++i) {
+        gboolean sent = !failures[i];
+        FavouriteFixture fav = {.common.reject_option = failures[i], .apply_write = TRUE, .write_reply = "{\"results\":false}"};
+        GeezerService *s = new_favourite_fixture(&fav, NULL);
+        geezer_service_test_write_options(s, observe_write_option);
+        gboolean dispatched = !sent;
+        g_assert_cmpint(geezer_service_set_favourite(s, "/track/17", TRUE, &dispatched, NULL), ==, sent);
+        g_assert_cmpint(dispatched, ==, sent);
+        g_assert_cmpuint(fav.common.authentications, ==, 1);
+        g_assert_cmpuint(fav.writes, ==, sent);
+        g_assert_cmpuint(fav.reads[0], ==, sent); /* POST readback must not inherit the write policy. */
+        g_assert_cmpuint(fav.common.fresh_connect, ==, 1);
+        g_assert_cmpuint(fav.common.http11, ==, failures[i] != CURLOPT_FRESH_CONNECT);
+        clear_favourite_fixture(&fav, s);
+
+        ListenFixture listen = {.common.reject_option = failures[i]};
+        GeezerListenReport report = listen_report_fixture();
+        s = new_listen_fixture(&listen, NULL);
+        geezer_service_test_write_options(s, observe_write_option);
+        g_assert_cmpint(geezer_service_announce_listen(s, report.track_id, NULL), ==, sent);
+        g_assert_cmpint(geezer_service_report_listen(s, &report, NULL), ==, sent);
+        g_assert_cmpuint(listen.writes, ==, sent ? 2 : 0);
+        g_assert_cmpuint(listen.common.authentications, ==, 1);
+        g_assert_cmpuint(listen.common.fresh_connect, ==, 2);
+        g_assert_cmpuint(listen.common.http11, ==, failures[i] == CURLOPT_FRESH_CONNECT ? 0 : 2);
+        clear_listen_fixture(&listen, s);
+
+        EditFixture edit = {.common.reject_option = failures[i]};
+        s = edit_service(&edit, NULL);
+        geezer_service_test_write_options(s, observe_write_option);
+        dispatched = !sent;
+        g_assert_cmpint(geezer_service_edit_playlist_track(s, "42", "/playlist/81", "/track/" EDIT_ID,
+                                                          TRUE, &dispatched, NULL), ==, sent);
+        g_assert_cmpint(g_atomic_int_get(&dispatched), ==, sent);
+        g_assert_cmpuint(edit.headers, ==, 1);
+        g_assert_cmpuint(edit.adds, ==, sent);
+        g_assert_cmpuint(edit.common.fresh_connect, ==, 1);
+        g_assert_cmpuint(edit.common.http11, ==, failures[i] != CURLOPT_FRESH_CONNECT);
+        geezer_service_free(s);
+
+        const PrivacyStep steps[] = {{NULL, PUBLIC_PROFILE}, {SET_SOCIAL("0"), PRIVACY_ACK}, {NULL, PRIVATE_PROFILE}};
+        PrivacyFixture privacy = {.common.reject_option = failures[i], .steps = steps, .length = G_N_ELEMENTS(steps)};
+        s = privacy_service(&privacy);
+        geezer_service_test_write_options(s, observe_write_option);
+        gboolean state, editable;
+        g_assert_cmpint(geezer_service_profile_privacy(s, "42", 1, &state, &editable, NULL), ==, sent);
+        g_assert_cmpuint(privacy.seen, ==, sent ? 3 : 1);
+        g_assert_cmpuint(privacy.common.fresh_connect, ==, 1);
+        g_assert_cmpuint(privacy.common.http11, ==, failures[i] != CURLOPT_FRESH_CONNECT);
+        geezer_service_free(s);
+    }
 }
 
 static void test_listen_payloads(void)
@@ -6896,6 +6978,20 @@ static void test_listen_gateway_error_precedence(void)
     }
 }
 
+static void test_listen_ambiguous_envelope(void)
+{
+    const char *ambiguous[] = {
+        "{\"error\":[],\"error\":[\"private-CANARY\"],\"results\":true}",
+        "{\"error\":[1],\"error\":[],\"results\":{}}",
+        "{\"results\":true,\"results\":null}", "{\"results\":null,\"results\":true}",
+        "{\"results\":false,\"results\":\"opaque\"}", "{\"results\":\"opaque\",\"results\":false}"
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(ambiguous); ++i) {
+        assert_listen_reply(ambiguous[i], TRUE, "Deezer returned an ambiguous log.listen response");
+        assert_listen_reply(ambiguous[i], FALSE, "Deezer returned an ambiguous log.listen response");
+    }
+}
+
 static void test_listen_response_shapes(void)
 {
     g_autofree gchar *secret_string = g_strdup_printf(
@@ -6928,6 +7024,9 @@ static void test_listen_response_shapes(void)
         {nested_result, "response=object-nonempty; error=missing; results=missing", FALSE, FALSE},
         {"[{\"results\":true}]", "response=array-nonempty; error=missing; results=missing", FALSE, FALSE},
         {"{\"results\":null}", "response=object-nonempty; error=missing; results=null", FALSE, FALSE},
+        {"{\"results\\u0000x\":true}", "response=object-nonempty; error=missing; results=true", FALSE, FALSE},
+        {"{\"results\":\"opaque\\u0000x\"}", "response=object-nonempty; error=missing; results=string-nonempty", FALSE, FALSE},
+        {"{\"error\":null,\"results\":true}", "response=object-nonempty; error=null; results=true", FALSE, FALSE},
         /* A false result confirms only an announcement; an opaque nonempty string only a final report. */
         {"{\"error\":[],\"results\":false}", "response=object-nonempty; error=array-empty; results=false", TRUE, FALSE},
         {"{\"error\":[],\"results\":\"opaque-CANARY\"}", "response=object-nonempty; error=array-empty; results=string-nonempty", FALSE, TRUE},
@@ -6993,6 +7092,10 @@ static void test_listen_authentication_diagnostics(void)
         guint calls;
     } cases[] = {
         {"method=deezer.ping&", rejected, "Deezer rejected the deezer.ping request", 1},
+        {"method=deezer.ping&", "{\"error\":[],\"error\":[1],\"results\":{\"SESSION\":\"synthetic-session\"}}",
+         "Deezer returned an ambiguous deezer.ping response", 1},
+        {"method=deezer.ping&", "{\"results\":{\"SESSION\":\"synthetic-session\"},\"results\":null}",
+         "Deezer returned an ambiguous deezer.ping response", 1},
         {"method=deezer.ping&", malformed, "server returned invalid JSON", 1},
         {"method=deezer.ping&", missing_session, "deezer.ping did not return a session", 1},
         {"method=deezer.getUserData&", rejected, "Deezer rejected the deezer.getUserData request", 2},
@@ -7816,9 +7919,11 @@ int main(int argc, char **argv)
     g_test_add_func("/service/favourite-write-readback", test_favourite_write_readback);
     g_test_add_func("/service/favourite-short-page", test_favourite_short_page);
     g_test_add_func("/service/favourite-write-errors", test_favourite_write_errors);
+    g_test_add_func("/service/single-attempt-writes", test_single_attempt_writes);
     g_test_add_func("/service/listen-payloads", test_listen_payloads);
     g_test_add_func("/service/listen-validation", test_listen_validation);
     g_test_add_func("/service/listen-gateway-error-precedence", test_listen_gateway_error_precedence);
+    g_test_add_func("/service/listen-ambiguous-envelope", test_listen_ambiguous_envelope);
     g_test_add_func("/service/listen-response-shapes", test_listen_response_shapes);
     g_test_add_func("/service/listen-authentication-diagnostics", test_listen_authentication_diagnostics);
     g_test_add_func("/service/listen-failures-and-cancellation", test_listen_failures_and_cancellation);

@@ -33,7 +33,11 @@ GPtrArray *geezer_service_collect_tracks(GeezerService *service, const gchar *co
 
 /* Only fixture builds can replace HTTPS transport. No production override. */
 #ifdef GEEZER_TESTING
+#include <curl/curl.h>
 #include <stddef.h>
+/* Observe the actual option/value pair, returning FALSE to fail setup before dispatch. */
+typedef gboolean (*GeezerTestWriteOption)(gpointer userdata, CURLoption option, long value);
+void geezer_service_test_write_options(GeezerService *service, GeezerTestWriteOption observe);
 typedef int (*GeezerTestTransport)(void *userdata, const char *url,
     const char *json, const char *cookie, unsigned char **out, size_t *length,
     char *error, size_t error_size);

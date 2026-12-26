@@ -6774,7 +6774,7 @@ static void assert_library_range(const GeezerListing *listing, const gchar *kind
     }
 }
 
-typedef enum { NO_REFRESH, UI_REFRESH, DURING_APPEND, DURING_OPEN, DURING_FIND } PlaylistRefresh;
+typedef enum { NO_REFRESH, UI_REFRESH, DURING_APPEND, DURING_OPEN, DURING_RESTORE, DURING_FIND } PlaylistRefresh;
 
 static void refresh_visible_playlist(GeezerController *c, const gchar *path, gboolean add, gpointer unused)
 {
@@ -6783,9 +6783,10 @@ static void refresh_visible_playlist(GeezerController *c, const gchar *path, gbo
         geezer_controller_browse(c, path, FALSE);
 }
 
-static void test_playlist_pagination(gconstpointer data)
+typedef enum { CONFIRMED_EDIT, LOST_APPLIED, LOST_UNAPPLIED, AMBIGUOUS_EDIT, REFUSED_EDIT } PlaylistReply;
+
+static void check_playlist_pagination(PlaylistRefresh mode, PlaylistReply reply)
 {
-    PlaylistRefresh mode = GPOINTER_TO_INT(data);
     Fixture f;
     fixture_init(&f, TRUE);
     GeezerController *c = f.controller;
@@ -6796,10 +6797,11 @@ static void test_playlist_pagination(gconstpointer data)
         g_signal_connect(c, "playlist-track-edited", G_CALLBACK(refresh_visible_playlist), NULL);
     g_mutex_lock(&f.mutex); f.collection_total = 55; g_mutex_unlock(&f.mutex);
     guint held = 0;
-    if (mode == DURING_OPEN) {
-        /* Opening this playlist from Home: rows have already been fetched. */
+    if (mode == DURING_OPEN || mode == DURING_RESTORE) {
+        /* The first page is already fetched; a restore still has a tail to read. */
         held = gate_add(&f, "playlist-header");
-        geezer_controller_browse(c, path, FALSE);
+        if (mode == DURING_RESTORE) geezer_controller_restore_ordered(c, path, 100, 0, GEEZER_RELEASE_ORDER_RANK);
+        else geezer_controller_browse(c, path, FALSE);
         WAIT_UNTIL(gate_entered(&f, held));
     } else {
         browse(&f, path, FALSE);
@@ -6812,31 +6814,149 @@ static void test_playlist_pagination(gconstpointer data)
         }
     }
     guint reads = playlist_calls(&f, 12);
-    g_assert_true(geezer_controller_edit_playlist_track(c, path, "/track/100000", FALSE));
-    WAIT_UNTIL(f.confirmed_removes == 1);
+    g_mutex_lock(&f.mutex);
+    f.playlist_transport_error = reply == LOST_APPLIED || reply == LOST_UNAPPLIED;
+    if (reply == AMBIGUOUS_EDIT) f.playlist_write_reply = "{\"results\":true,\"results\":false}";
+    g_mutex_unlock(&f.mutex);
+    f.expected_playlist_reason = reply == REFUSED_EDIT ? "exactly once" : "not be confirmed";
+    const gchar *target = reply == REFUSED_EDIT ? "/track/999999" : "/track/100000";
+    g_assert_true(geezer_controller_edit_playlist_track(c, path, target, FALSE));
+    WAIT_UNTIL(f.confirmed_removes + f.playlist_errors == 1);
+    g_assert_cmpuint(f.confirmed_removes, ==, reply == CONFIRMED_EDIT);
+    if (reply == LOST_APPLIED) {
+        /* The lost reply says nothing about the server's new first row. */
+        g_mutex_lock(&f.mutex); f.remove_earlier_duplicate = TRUE; g_mutex_unlock(&f.mutex);
+    }
     if (mode == DURING_FIND) {
         g_assert_true(listing->edited);
         g_assert_false(geezer_controller_finding_page(c));
         gate_release(&f, held);
         WAIT_UNTIL(read_admitted(c, GEEZER_TEST_READ_PAGE) == 0);
-    } else if (mode == DURING_OPEN || mode == DURING_APPEND) {
+    } else if (mode == DURING_OPEN || mode == DURING_RESTORE || mode == DURING_APPEND) {
         g_assert_true(geezer_controller_browsing(c));
         gate_release(&f, held);
     }
     WAIT_UNTIL(!geezer_controller_browsing(c));
-    g_assert_cmpuint(playlist_calls(&f, 12), ==, reads + (mode == UI_REFRESH));
+    g_assert_cmpuint(playlist_calls(&f, 12), ==, reads + (mode == UI_REFRESH || mode == DURING_RESTORE));
     g_assert_cmpstr(geezer_controller_path(c), ==, path);
     assert_library_range(listing, "track", mode == UI_REFRESH ? 1 : 0, 50);
+    gboolean stale = mode != UI_REFRESH && reply != REFUSED_EDIT;
+    g_assert_cmpint(listing->edited, ==, stale);
+    if (stale) {
+        geezer_controller_set_page_find(c, TRUE);
+        g_assert_false(geezer_controller_finding_page(c));
+    }
     reads = playlist_calls(&f, 12);
     browse(&f, path, TRUE);
-    assert_library_range(listing, "track", 1, 54);
+    gboolean applied = reply == CONFIRMED_EDIT || reply == LOST_APPLIED;
+    assert_library_range(listing, "track", applied, 55 - applied);
+    g_assert_false(listing->edited);
     g_assert_false(listing->has_more);
-    g_assert_cmpuint(playlist_calls(&f, 12), ==, reads + (mode == UI_REFRESH ? 1 : 2));
+    g_assert_cmpuint(playlist_calls(&f, 12), ==, reads + (stale ? 2 : 1));
+    fixture_clear(&f);
+    g_assert_cmpuint(f.playlist_writes, ==, reply != REFUSED_EDIT);
+}
+
+static void test_playlist_pagination(gconstpointer data)
+{
+    check_playlist_pagination(GPOINTER_TO_INT(data), CONFIRMED_EDIT);
+}
+
+static void test_playlist_uncertain_offsets(void)
+{
+    check_playlist_pagination(NO_REFRESH, LOST_APPLIED);
+    check_playlist_pagination(NO_REFRESH, LOST_UNAPPLIED);
+    check_playlist_pagination(NO_REFRESH, AMBIGUOUS_EDIT);
+    check_playlist_pagination(DURING_APPEND, LOST_APPLIED);
+    check_playlist_pagination(DURING_FIND, LOST_APPLIED);
+    check_playlist_pagination(DURING_OPEN, LOST_APPLIED);
+    check_playlist_pagination(DURING_RESTORE, LOST_APPLIED);
+    check_playlist_pagination(NO_REFRESH, REFUSED_EDIT);
+}
+
+static void test_playlist_page_before_reply(gconstpointer data)
+{
+    PlaylistRefresh mode = GPOINTER_TO_INT(data);
+    gboolean refused = mode == NO_REFRESH;
+    Fixture f;
+    fixture_init(&f, TRUE);
+    observe_playlist_jobs(&f);
+    GeezerController *c = f.controller;
+    const GeezerListing *listing = geezer_controller_listing(c);
+    const gchar *path = "/playlist/12";
+    f.collection_total = 4;
+    /* Without totals the second response is individually valid, even after
+     * deleting the first row shifted track 100002 behind the requested offset. */
+    f.song_pages[0] = "{\"results\":{\"has_more\":true,\"data\":[{\"SNG_ID\":100000},{\"SNG_ID\":100001}]}}";
+    f.song_pages[1] = refused ? "{\"results\":{\"data\":[{\"SNG_ID\":100002},{\"SNG_ID\":100003}]}}" :
+                                "{\"results\":{\"data\":[{\"SNG_ID\":100003}]}}";
+    guint page;
+    if (mode == DURING_RESTORE) {
+        page = gate_add(&f, "playlist-header");
+        geezer_controller_restore_ordered(c, path, 50, 0, GEEZER_RELEASE_ORDER_RANK);
+    } else {
+        browse(&f, path, FALSE);
+        page = gate_add(&f, "playlist:12");
+        if (mode == DURING_FIND) geezer_controller_set_page_find(c, TRUE);
+        else geezer_controller_browse(c, path, TRUE);
+    }
+    WAIT_UNTIL(gate_entered(&f, page));
+    guint write = gate_add(&f, refused ? "playlist-header" : "playlist-write:remove");
+    f.expected_playlist_reason = refused ? "exactly once" : "not be confirmed";
+    g_mutex_lock(&f.mutex); f.playlist_transport_error = TRUE; g_mutex_unlock(&f.mutex);
+    g_assert_true(geezer_controller_edit_playlist_track(c, path, refused ? "/track/999999" : "/track/100000", FALSE));
+    WAIT_UNTIL(gate_entered(&f, write));
+    gate_release(&f, page);
+    WAIT_UNTIL(!read_admitted(c, GEEZER_TEST_READ_PAGE));
+    g_assert_false(geezer_controller_finding_page(c) || geezer_controller_browsing(c));
+    g_assert_cmpstr(geezer_controller_path(c), ==, path);
+    assert_library_range(listing, "track", 0, refused ? 4 : 2);
+    g_assert_cmpint(listing->edited, ==, !refused);
+    g_assert_cmpint(listing->has_more, ==, !refused);
+    gate_release(&f, write);
+    WAIT_UNTIL(f.playlist_errors == 1);
+    assert_library_range(listing, "track", 0, refused ? 4 : 2);
+    g_assert_cmpint(listing->edited, ==, !refused);
+    g_assert_cmpuint(f.playlist_writes, ==, !refused);
+    g_assert_cmpuint(f.errors, ==, 0);
     fixture_clear(&f);
 }
 
-static void test_playlist_edit_during_navigation(void)
+static void test_playlist_refresh_at_limit(void)
 {
+    Fixture f;
+    fixture_init(&f, TRUE);
+    observe_playlist_jobs(&f);
+    GeezerController *c = f.controller;
+    const GeezerListing *listing = geezer_controller_listing(c);
+    g_autoptr(GString) page = g_string_new("{\"results\":{\"has_more\":false,\"data\":[");
+    for (guint i = 0; i <= GEEZER_BROWSE_LIMIT; ++i)
+        g_string_append_printf(page, "%s{\"SNG_ID\":%u}", i ? "," : "", i + 1);
+    f.song_pages[0] = g_string_append(page, "]}}")->str;
+    browse(&f, "/playlist/12", FALSE);
+    g_assert_cmpuint(listing->length, ==, GEEZER_BROWSE_LIMIT);
+    g_assert_true(listing->has_more && listing->local_snapshot);
+    geezer_controller_browse(c, "/playlist/12", TRUE);
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_cmpuint(playlist_calls(&f, 12), ==, 1);
+    f.errors = 0;
+    f.expected_playlist_reason = "not be confirmed";
+    f.playlist_transport_error = TRUE;
+    g_assert_true(geezer_controller_edit_playlist_track(c, "/playlist/12", "/track/101", TRUE));
+    WAIT_UNTIL(f.playlist_errors == 1);
+    g_assert_true(listing->edited);
+    f.song_pages[0] = "{\"results\":{\"data\":[{\"SNG_ID\":100000}]}}";
+    browse(&f, "/playlist/12", TRUE);
+    assert_library_range(listing, "track", 0, 1);
+    g_assert_false(listing->edited || listing->has_more);
+    g_assert_cmpuint(playlist_calls(&f, 12), ==, 2);
+    g_assert_cmpuint(f.playlist_writes, ==, 1);
+    fixture_clear(&f);
+}
+
+static void test_playlist_edit_during_navigation(gconstpointer data)
+{
+    gboolean lost = GPOINTER_TO_INT(data);
     Fixture f;
     fixture_init(&f, TRUE);
     GeezerController *c = f.controller;
@@ -6846,11 +6966,16 @@ static void test_playlist_edit_during_navigation(void)
     guint held = gate_add(&f, "playlist:13");
     geezer_controller_browse(c, "/playlist/13", FALSE);
     WAIT_UNTIL(gate_entered(&f, held));
+    g_mutex_lock(&f.mutex); f.playlist_transport_error = lost; g_mutex_unlock(&f.mutex);
+    f.expected_playlist_reason = "not be confirmed";
     g_assert_true(geezer_controller_edit_playlist_track(c, "/playlist/12", "/track/101", TRUE));
-    WAIT_UNTIL(f.confirmed_adds == 1);
+    WAIT_UNTIL(f.confirmed_adds + f.playlist_errors == 1);
+    g_assert_cmpuint(f.playlist_errors, ==, lost);
+    g_assert_true(geezer_controller_listing(c)->edited);
     gate_release(&f, held);
     WAIT_UNTIL(!geezer_controller_browsing(c));
     g_assert_cmpstr(geezer_controller_path(c), ==, "/playlist/13");
+    g_assert_false(geezer_controller_listing(c)->edited);
     browse(&f, "/playlist/13", TRUE);
     g_assert_cmpuint(geezer_controller_listing(c)->length, ==, 100);
     g_assert_cmpuint(playlist_calls(&f, 13), ==, 2); /* Clean offset, not a prefix rebuild. */
@@ -7231,6 +7356,47 @@ static void test_find_stale(gconstpointer data)
     fixture_clear(&f);
 }
 
+static void test_favourite_restore_epoch(gconstpointer data)
+{
+    gboolean snapshot = !data;
+    const gchar *kind = snapshot ? "artist" : data;
+    gboolean tracks = !strcmp(kind, "track");
+    const gchar *path = tracks ? "/loved" : "/artists";
+    const gchar *first = tracks ? "/track/100000" : "/artist/100000";
+    Fixture f;
+    fixture_init(&f, FALSE);
+    seed_library(&f, kind, 53);
+    GeezerController *c = f.controller;
+    geezer_controller_authenticate(c);
+    WAIT_UNTIL(geezer_controller_authenticated(c) && !geezer_controller_browsing(c) && !geezer_controller_refreshing_favourites(c));
+    if (snapshot) f.saved_profile = PROFILE_FULL;
+    guint held = gate_add(&f, tracks ? "favourites:tracks:0" : "favourites:artists:0");
+    geezer_controller_restore_ordered(c, path, 52, 0, GEEZER_RELEASE_ORDER_RANK);
+    WAIT_UNTIL(gate_entered(&f, held));
+    g_assert_true(geezer_controller_set_favourite(c, first, FALSE));
+    WAIT_UNTIL(!geezer_controller_favourite_pending(c, first));
+    /* Keep the total unchanged: count checks cannot detect the shifted offset. */
+    remote_favourite(&f, 0, tracks ? "/track/100053" : "/artist/100053", TRUE);
+    gate_release(&f, held);
+    WAIT_UNTIL(!geezer_controller_browsing(c));
+    const GeezerListing *listing = geezer_controller_listing(c);
+    g_assert_true(listing->edited && listing->has_more);
+    if (snapshot) {
+        g_assert_cmpuint(listing->length, ==, 52);
+        g_assert_cmpuint(listing->saved_total, ==, 53);
+        g_assert_cmpstr(listing->entries[0].path, ==, "/artist/100052");
+        g_assert_cmpstr(listing->entries[52].path, ==, "/artist/100051");
+    } else {
+        assert_library_range(listing, kind, 0, 50);
+        g_assert_cmpuint(geezer_listing_retained(listing), ==, 50);
+        browse(&f, path, TRUE);
+        assert_library_range(listing, kind, 1, 53);
+        g_assert_false(listing->edited || listing->has_more);
+    }
+    g_assert_cmpuint(f.errors, ==, 0);
+    fixture_clear(&f);
+}
+
 static void test_favourites_library_refresh_races(void)
 {
     Fixture fixture;
@@ -7252,9 +7418,11 @@ static void test_favourites_library_refresh_races(void)
     gate_release(&fixture, held);
     WAIT_UNTIL(!geezer_controller_browsing(controller));
     const GeezerListing *listing = geezer_controller_listing(controller);
-    g_assert_cmpuint(listing->length, ==, 100);
-    /* A mutation between prefix pages leaves that fetch dirty. The next
-     * explicit continuation must rebuild, not trust its shifted offsets. */
+    assert_library_range(listing, "track", 1, 50);
+    g_assert_true(listing->edited && listing->has_more);
+    /* Rebuild from zero, then continue from the repaired prefix. */
+    browse(&fixture, "/loved", TRUE);
+    assert_library_range(listing, "track", 2, 100);
     browse(&fixture, "/loved", TRUE);
     assert_library_range(listing, "track", 2, 150);
 
@@ -8053,6 +8221,36 @@ static void test_recents_navigation_cancellation(void)
     g_assert_cmpuint(history_calls(&fixture, 0), ==, home_reads + 2);
     g_assert_cmpuint(fixture.errors, ==, 0);
     fixture_clear(&fixture);
+}
+
+static gboolean reject_favourite_option(gpointer data, CURLoption option, long value)
+{
+    (void)data; (void)value;
+    return option != CURLOPT_HTTP_VERSION;
+}
+
+static void test_favourite_unsent(void)
+{
+    Fixture f;
+    fixture_init(&f, FALSE);
+    GeezerController *c = f.controller;
+    remote_favourite(&f, 0, "/track/17", TRUE);
+    geezer_controller_authenticate(c);
+    WAIT_UNTIL(geezer_controller_authenticated(c) && !geezer_controller_browsing(c) &&
+               !geezer_controller_refreshing_favourites(c));
+    browse(&f, "/loved", FALSE);
+    guint reads = favourite_requests(&f, FALSE);
+    geezer_controller_test_favourite_write_options(c, reject_favourite_option);
+    g_assert_true(geezer_controller_set_favourite(c, "/track/17", FALSE));
+    WAIT_UNTIL(!geezer_controller_favourite_pending(c, "/track/17"));
+    g_assert_cmpuint(favourite_requests(&f, TRUE), ==, 0);
+    g_assert_cmpuint(f.errors, ==, 1);
+    g_assert_nonnull(strstr(f.last_error, "single-attempt"));
+    g_assert_false(geezer_controller_listing(c)->edited);
+    g_assert_false(geezer_controller_refreshing_favourites(c));
+    g_assert_cmpuint(favourite_requests(&f, FALSE), ==, reads);
+    g_assert_cmpint(geezer_controller_favourite_state(c, "/track/17"), ==, GEEZER_FAVOURITE_YES);
+    fixture_clear(&f);
 }
 
 static void test_history_listener_mismatch(gconstpointer data)
@@ -11286,7 +11484,14 @@ int main(int argc, char **argv)
     g_test_add_data_func("/controller/playlist/edit-during-append", GINT_TO_POINTER(DURING_APPEND), test_playlist_pagination);
     g_test_add_data_func("/controller/find-tracks/playlist-edit", GINT_TO_POINTER(DURING_FIND), test_playlist_pagination);
     g_test_add_data_func("/controller/playlist/edit-during-open", GINT_TO_POINTER(DURING_OPEN), test_playlist_pagination);
-    g_test_add_func("/controller/playlist/edit-during-navigation", test_playlist_edit_during_navigation);
+    g_test_add_func("/controller/playlist/uncertain-offsets", test_playlist_uncertain_offsets);
+    g_test_add_data_func("/controller/playlist/append-before-reply", GINT_TO_POINTER(DURING_APPEND), test_playlist_page_before_reply);
+    g_test_add_data_func("/controller/playlist/find-before-reply", GINT_TO_POINTER(DURING_FIND), test_playlist_page_before_reply);
+    g_test_add_data_func("/controller/playlist/restore-before-reply", GINT_TO_POINTER(DURING_RESTORE), test_playlist_page_before_reply);
+    g_test_add_data_func("/controller/playlist/append-before-refusal", GINT_TO_POINTER(NO_REFRESH), test_playlist_page_before_reply);
+    g_test_add_func("/controller/playlist/refresh-at-limit", test_playlist_refresh_at_limit);
+    g_test_add_data_func("/controller/playlist/edit-during-navigation", NULL, test_playlist_edit_during_navigation);
+    g_test_add_data_func("/controller/playlist/lost-edit-during-navigation", GINT_TO_POINTER(TRUE), test_playlist_edit_during_navigation);
     g_test_add_func("/controller/playlist/ownership-loss", test_playlist_ownership_loss);
     g_test_add_data_func("/controller/playlist/profile-switch", "43", test_playlist_verified_profile);
     g_test_add_data_func("/controller/playlist/same-profile", "42", test_playlist_verified_profile);
@@ -11326,6 +11531,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/favourites-initial-sync", test_favourites_initial_sync);
     g_test_add_func("/controller/favourites-write-order-independence", test_favourites_write_order_independence);
     g_test_add_func("/controller/favourites-refresh-write-reentrancy", test_favourites_refresh_write_reentrancy);
+    g_test_add_func("/controller/favourites-unsent", test_favourite_unsent);
     g_test_add_func("/controller/favourites-failures-resync", test_favourites_failures_and_resync);
     g_test_add_func("/controller/favourites-account-isolation", test_favourites_account_isolation);
     g_test_add_func("/controller/favourites-pending-limit-shutdown", test_favourites_pending_limit_shutdown);
@@ -11342,6 +11548,9 @@ int main(int argc, char **argv)
     g_test_add_data_func("/controller/saved-profile/albums-mixed-offset", "album", test_saved_profile_mixed_offset);
     g_test_add_func("/controller/favourites-library-pagination", test_favourites_library_pagination);
     g_test_add_func("/controller/favourites-library-refresh-races", test_favourites_library_refresh_races);
+    g_test_add_data_func("/controller/find-tracks/restore-epoch", "track", test_favourite_restore_epoch);
+    g_test_add_data_func("/controller/saved-profile/restore-epoch", "artist", test_favourite_restore_epoch);
+    g_test_add_data_func("/controller/saved-profile/restore-snapshot-epoch", NULL, test_favourite_restore_epoch);
     g_test_add_func("/controller/favourites-library-partial-refresh", test_favourites_library_partial_refresh);
     g_test_add_func("/controller/favourites-edited-loved-playback", test_favourites_edited_loved_playback);
     g_test_add_func("/controller/favourites-auth-failure-reentrancy", test_favourites_auth_failure_reentrancy);

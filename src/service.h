@@ -83,9 +83,10 @@ GHashTable *geezer_service_favourites(GeezerService *service, GError **error);
 /* Set one account favourite. Only explicit acknowledgement or a complete
  * category readback confirming the requested state succeeds. Never retries
  * a write. Failure/cancellation may leave the remote outcome indeterminate;
- * callers should refresh membership before treating the old state as known. */
+ * callers should refresh membership before treating the old state as known.
+ * Optional dispatched reports the mutation only, not verification or readback. */
 gboolean geezer_service_set_favourite(GeezerService *service, const gchar *path,
-                                      gboolean favourite, GError **error);
+                                      gboolean favourite, gint *dispatched, GError **error);
 /* One signed-in profile playlists tab in provider order, excluding Loved by verified ID or type.
  * Requires unambiguous USER_ID (matching account_id) and LOVEDTRACKS_ID.
  * Missing per-row ownership evidence does not prevent browsing. Only strict
@@ -107,10 +108,12 @@ gboolean geezer_service_playlists_with_membership(GeezerService *service, const 
 gboolean geezer_service_playlist_user_matches(GeezerService *service, const gchar *account_id);
 /* Fresh account and playlist checks; removal also requires a single complete
  * bounded snapshot with exactly one match. A write is never retried; a lost
- * or unrecognized acknowledgement leaves the remote outcome unknown. */
+ * or unrecognized acknowledgement leaves the remote outcome unknown. Once
+ * dispatched, old offsets are unsafe even before the reply. Initialise the
+ * optional flag to zero and read it atomically while the call is pending. */
 gboolean geezer_service_edit_playlist_track(GeezerService *service, const gchar *account_id,
                                             const gchar *playlist_path, const gchar *track_path,
-                                            gboolean add, GError **error);
+                                            gboolean add, gint *dispatched, GError **error);
 typedef enum GeezerPlaylistAction {
     GEEZER_PLAYLIST_DELETE, GEEZER_PLAYLIST_FOLLOW, GEEZER_PLAYLIST_UNFOLLOW, GEEZER_PLAYLIST_CREATE,
     GEEZER_PLAYLIST_ADD_TRACK, GEEZER_PLAYLIST_REMOVE_TRACK

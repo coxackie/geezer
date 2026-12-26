@@ -2327,9 +2327,10 @@ static void action_playlist_remove(GSimpleAction *action G_GNUC_UNUSED, GVariant
     playlist_notice(self, "Open the track menu in a playlist you own to remove it.");
 }
 
-static void playlist_error(GeezerController *controller G_GNUC_UNUSED, const gchar *message, GeezerApplication *self)
+static void playlist_error(GeezerController *controller, const gchar *message, GeezerApplication *self)
 {
     if (set_playlist_writing(self, FALSE)) playlist_notice(self, message);
+    if (geezer_controller_listing(controller)->edited) local_find_update(self);
 }
 
 static void playlist_edited(GeezerController *controller, const gchar *playlist, gboolean add, GeezerApplication *self)
@@ -4847,8 +4848,8 @@ static void update_more_button(GeezerApplication *self)
         gtk_widget_set_visible(button, FALSE);
         button = artist_pane_button(self, pane);
         if (!*find_query(self) && geezer_controller_artist_pane_failed(self->controller, pane)) label = "Retry";
-    } else if (listing->has_more && listing->length < GEEZER_BROWSE_LIMIT && listing->kind != GEEZER_ENTITY_ARTIST &&
-               (!self->find_limit || (listing->edited && listing->offset_pages))) {
+    } else if (listing->has_more && listing->kind != GEEZER_ENTITY_ARTIST &&
+               (listing->edited || (!self->find_limit && listing->length < GEEZER_BROWSE_LIMIT))) {
         if (listing->edited) label = "Refresh";
         else if (listing->more_failed && (!self->browse_prefix || self->browse_prefix >= listing->length)) label = "Retry";
         else if (*find_query(self) || gtk_stack_get_visible_child(self->content_stack) == GTK_WIDGET(self->empty))
