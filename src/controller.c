@@ -3,6 +3,7 @@
 #include "controller-private.h"
 #include "navigation.h"
 #include "listening.h"
+#include <openssl/crypto.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -495,7 +496,7 @@ static void job_free(gpointer data)
     g_clear_pointer(&job->excluded, g_hash_table_unref);
     g_free(job->release_cursor);
     g_free(job->rows);
-    if (job->key) { memset(job->key, 0, strlen(job->key)); g_free(job->key); }
+    if (job->key) { OPENSSL_cleanse(job->key, strlen(job->key)); g_free(job->key); }
     geezer_listing_clear(&job->listing);
     geezer_track_free(job->track);
     g_clear_pointer(&job->tracks, g_ptr_array_unref);

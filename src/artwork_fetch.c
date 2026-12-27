@@ -3,6 +3,7 @@
 #include "identity.h"
 
 #include <curl/curl.h>
+#include <stdckdint.h>
 #include <string.h>
 
 #define MAX_HEADER_LINE 8192u
@@ -39,9 +40,7 @@ static gboolean decimal(const gchar *value, gsize length, gint64 *number)
     gint64 result = 0;
     for (gsize i = 0; i < length; ++i) {
         if (!g_ascii_isdigit(value[i])) return FALSE;
-        guint digit = (guint)(value[i] - '0');
-        if (result > (G_MAXINT64 - digit) / 10) return FALSE;
-        result = result * 10 + digit;
+        if (ckd_mul(&result, result, 10) || ckd_add(&result, result, value[i] - '0')) return FALSE;
     }
     *number = result;
     return TRUE;
@@ -269,8 +268,8 @@ typedef struct {
 static size_t receive(char *data, size_t size, size_t count, void *userdata)
 {
     Download *download = userdata;
-    if (size && count > G_MAXSIZE / size) return 0;
-    gsize length = size * count;
+    gsize length;
+    if (ckd_mul(&length, size, count)) return 0;
     if (length > GEEZER_ARTWORK_MAX_ENCODED_BYTES - download->bytes->len) {
         download->too_large = TRUE;
         return 0;
@@ -284,8 +283,8 @@ static size_t receive(char *data, size_t size, size_t count, void *userdata)
 static size_t receive_header(char *data, size_t size, size_t count, void *userdata)
 {
     Download *download = userdata;
-    if (size && count > G_MAXSIZE / size) return 0;
-    gsize length = size * count;
+    gsize length;
+    if (ckd_mul(&length, size, count)) return 0;
     /* Never let an HTTP-looking trailer reset the final response's policy. */
     if (download->body_started) download->headers.invalid = TRUE;
     else header_line(&download->headers, data, length);

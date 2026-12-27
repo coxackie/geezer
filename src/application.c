@@ -6291,6 +6291,8 @@ static void build_browser(GeezerApplication *self, GtkBox *body, AdwBreakpoint *
     gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(self->search_filter_bar), 6);
     const gchar *filter_labels[] = {"All", "Tracks", "Artists", "Albums", "Playlists"};
     const gchar *filter_names[] = {"all", "tracks", "artists", "albums", "playlists"};
+    static_assert(G_N_ELEMENTS(filter_labels) == GEEZER_SEARCH_COUNT);
+    static_assert(G_N_ELEMENTS(filter_names) == GEEZER_SEARCH_COUNT);
     for (guint i = 0; i < GEEZER_SEARCH_COUNT; ++i) {
         GtkWidget *button = gtk_toggle_button_new_with_label(filter_labels[i]);
         gchar *name = g_strdup_printf("search-filter-%s", filter_names[i]);

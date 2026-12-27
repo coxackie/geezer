@@ -243,6 +243,8 @@ static void test_clock_overflow(void)
     assert_bypass(policy_at(headers, NOW, NOW - 1));
     assert_bypass(policy_at(headers, -1, NOW));
     assert_bypass(policy_at(headers, G_MAXINT64 - 1, G_MAXINT64));
+    assert_fresh(policy("HTTP/2 200\r\n" DATE
+        "Cache-Control: max-age=9223372036854775807\r\nAge: 9223372036854775800\r\n\r\n"), 5);
     assert_bypass(policy("HTTP/2 200\r\n" DATE
         "Cache-Control: max-age=9223372036854775807\r\n\r\n"));
     assert_bypass(policy("HTTP/2 200\r\n" DATE

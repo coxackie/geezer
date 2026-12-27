@@ -64,9 +64,9 @@ gboolean geezer_session_valid(const GeezerSession *session);
  * to 64 bytes, and tree slots to 11 + 14 per maximum queue item (1,400,011).
  * Saves exceeding the file or item budget fail; the queue is never truncated. */
 GeezerSession *geezer_session_load(const gchar *id, gboolean empty_if_missing, GError **error);
-gboolean geezer_session_save(const GeezerSession *session, GError **error);
+[[nodiscard]] gboolean geezer_session_save(const GeezerSession *session, GError **error);
 /* Publish atomically only if the name is still free. A competing save wins. */
-gboolean geezer_session_save_if_absent(const GeezerSession *session, GError **error);
+[[nodiscard]] gboolean geezer_session_save_if_absent(const GeezerSession *session, GError **error);
 
 typedef enum {
     GEEZER_SESSION_UNCHANGED, /* Original file untouched or restored. */
@@ -76,8 +76,9 @@ typedef enum {
 
 /* Call remove_profile synchronously after staging any saved queue. A missing
  * queue does not prevent removal. On failure report the queue rollback outcome. */
-gboolean geezer_session_remove(const gchar *id, gboolean (*remove_profile)(const gchar *, GError **),
-                               GeezerSessionRollback *rollback, GError **error);
+[[nodiscard]] gboolean geezer_session_remove(const gchar *id,
+                                             gboolean (*remove_profile)(const gchar *, GError **),
+                                             GeezerSessionRollback *rollback, GError **error);
 
 /* A missing window file succeeds with default widths, closed Queue and volume
  * 1.0. Pane fields default independently if missing or invalid; volume must be

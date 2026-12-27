@@ -15,7 +15,9 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
+#include <openssl/crypto.h>
 #include <stdarg.h>
+#include <stdckdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -289,10 +291,8 @@ static const char *track_album_title(const cJSON *object)
 static size_t receive(char *data, size_t size, size_t count, void *userdata)
 {
     struct response *response = userdata;
-    if (size && count > SIZE_MAX / size)
-        return 0;
-    size_t length = size * count;
-    if (length > MAX_RESPONSE - response->size)
+    size_t length;
+    if (ckd_mul(&length, size, count) || length > MAX_RESPONSE - response->size)
         return 0;
     size_t needed = response->size + length + 1;
     if (needed > response->capacity) {
@@ -678,12 +678,12 @@ void geezer_service_free(GeezerService *client)
         return;
     curl_easy_cleanup(client->http);
     if (client->arl)
-        memset(client->arl, 0, strlen(client->arl));
+        OPENSSL_cleanse(client->arl, strlen(client->arl));
     free(client->arl); free(client->format); free(client->session);
     free(client->api_token); free(client->license); free(client->user_id); free(client->loved_id);
     free(client->display_name); free(client->account_art_uri);
     g_clear_object(&client->cancel);
-    memset(client->cbc, 0, sizeof(client->cbc));
+    OPENSSL_cleanse(client->cbc, sizeof(client->cbc));
     free(client);
 }
 

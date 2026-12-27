@@ -45,9 +45,8 @@ struct geezer_stream {
 static size_t write_data(char *data, size_t size, size_t count, void *userdata)
 {
     geezer_stream *stream = userdata;
-    if (size && count > SIZE_MAX / size)
-        return 0;
-    size_t length = size * count;
+    size_t length;
+    if (ckd_mul(&length, size, count)) return 0;
     if (length > WINDOW_SIZE - stream->buffered) {
         stream->overflow = true;
         return 0;

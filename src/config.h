@@ -2,6 +2,7 @@
 #define GEEZER_CONFIG_H
 
 #include <glib.h>
+#include <limits.h>
 
 typedef enum {
     GEEZER_COLOR_SYSTEM = 0,
@@ -18,6 +19,7 @@ typedef enum {
     GEEZER_QUALITY_FLAC,
     GEEZER_QUALITY_COUNT
 } GeezerQuality;
+static_assert(GEEZER_QUALITY_COUNT <= UINT_WIDTH);
 
 const gchar *geezer_quality_name(GeezerQuality quality);
 GeezerQuality geezer_quality_from_name(const gchar *name); /* COUNT if unknown. */
@@ -80,6 +82,7 @@ typedef enum {
     GEEZER_PREF_SHOW_LYRICS,
     GEEZER_PREF_COUNT
 } GeezerPreference;
+static_assert(GEEZER_PREF_COUNT <= UINT_WIDTH);
 
 typedef struct {
     gchar *id, *name, *art_uri;
@@ -120,15 +123,16 @@ GPtrArray *geezer_profiles_load(GError **error);
 gchar *geezer_profile_path(const gchar *id, GError **error);
 gboolean geezer_profile_load(const gchar *id, GeezerConfig *config, GError **error);
 /* Create exclusively, or replace only an existing profile when renewing. */
-gboolean geezer_profile_save(const GeezerProfile *profile, const GeezerConfig *config, gboolean renew, GError **error);
+[[nodiscard]] gboolean geezer_profile_save(const GeezerProfile *profile, const GeezerConfig *config,
+                                           gboolean renew, GError **error);
 gboolean geezer_profile_remove(const gchar *id, GError **error);
 
 gboolean geezer_preference_is_account(GeezerPreference key);
 /* Account preferences require an existing profile ID; other keys ignore it.
  * Values are GeezerColorStyle, an accent index, GeezerQuality or FALSE/TRUE.
  * TRUE means send history. EQUALISER uses eq instead of value. */
-gboolean geezer_config_save_preference(const gchar *id, GeezerPreference key, guint value,
-                                       const GeezerEqualiser *eq, GError **error);
+[[nodiscard]] gboolean geezer_config_save_preference(const gchar *id, GeezerPreference key, guint value,
+                                                     const GeezerEqualiser *eq, GError **error);
 gboolean geezer_config_valid_arl(const gchar *arl);
 
 #endif

@@ -27,6 +27,10 @@ typedef enum {
 #define GEEZER_QUEUE_MAX_PENDING_BATCHES 128u
 #define GEEZER_QUEUE_MAX_PENDING_PATHS 10000u
 #define GEEZER_QUEUE_MAX_PATH_BYTES 4096u
+
+static_assert(GEEZER_QUEUE_MAX_TRACKS == GEEZER_SESSION_MAX_ITEMS);
+static_assert(GEEZER_REPEAT_NONE == 0 && GEEZER_REPEAT_TRACK == 1 && GEEZER_REPEAT_ALL == 2);
+
 typedef struct {
     guint64 serial;
     GeezerTrack *track;
