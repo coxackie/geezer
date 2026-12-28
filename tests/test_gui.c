@@ -25,7 +25,12 @@ static gchar *test_home;
 
 static GtkWidget *find_visible_label(GtkWidget *widget, const gchar *text);
 static void connect_playback_account(GeezerController *controller);
-static void connect_source_audio_at(GeezerPlayer *player, const gchar *peer_key, guint rate);
+typedef struct { AudioPeer peer; gint fd; GThread *thread; } SourceAudio;
+static SourceAudio *prepare_source_audio(GeezerPlayer *player, const gchar *peer_key, guint rate);
+static void start_source_audio(SourceAudio *audio)
+{ audio->thread = g_thread_new("source-audio", audio_peer_run, &audio->peer); }
+static void connect_source_audio_at(GeezerPlayer *player, const gchar *peer_key, guint rate)
+{ start_source_audio(prepare_source_audio(player, peer_key, rate)); }
 static void connect_source_audio(GeezerPlayer *player, const gchar *peer_key)
 { connect_source_audio_at(player, peer_key, 8000); }
 
@@ -6902,13 +6907,15 @@ static void check_queue_find_keyboard(GeezerApplication *app, GtkWindow *window)
     g_variant_unref(find_mutter_call(bus, session, "Stop", NULL));
 }
 
+#define FIXTURE_LYRICS_URL "https://lrclib.net/api/get?artist_name=Fixture&track_name=Fixture%20song&album_name=Fixture%20album&duration=30"
+
 static gint lyric_reads;
 static GAsyncQueue *lyric_gate;
 
 static long fixture_lyrics(const gchar *url, const gchar *agent, GString *body, GCancellable *cancel)
 {
     gint call = g_atomic_int_add(&lyric_reads, 1);
-    g_assert_cmpstr(url, ==, "https://lrclib.net/api/get?artist_name=Fixture&track_name=Fixture%20song&album_name=Fixture%20album&duration=30");
+    g_assert_cmpstr(url, ==, FIXTURE_LYRICS_URL);
     g_assert_null(strchr(agent, '@'));
     if (call == 1) return 500;
     g_string_append(body, "{\"artistName\":\"Fixture\",\"trackName\":\"Fixture song\",\"albumName\":\"Fixture album\","
@@ -7104,7 +7111,9 @@ static void test_lyrics(void) { run_display_fixture(check_lyrics); }
 
 static long fixture_follow(const gchar *url, const gchar *agent, GString *body, GCancellable *cancel)
 {
-    (void)url; (void)agent; (void)cancel;
+    (void)agent; (void)cancel;
+    g_assert_cmpstr(url, ==, FIXTURE_LYRICS_URL);
+    g_atomic_int_inc(&lyric_reads);
     g_string_append(body, "{\"artistName\":\"Fixture\",\"trackName\":\"Fixture song\",\"albumName\":\"Fixture album\","
                           "\"duration\":30,\"instrumental\":false,\"syncedLyrics\":\"");
     for (gint i = 0; i < 60; ++i) {
@@ -7115,6 +7124,54 @@ static long fixture_follow(const gchar *url, const gchar *agent, GString *body, 
     g_string_append(body, "[00:29.90]\"}");
     return 200;
 }
+
+static int late_duration_transport(void *data, const char *url, const char *json, const char *cookie,
+                                   unsigned char **out, size_t *length, char *error, size_t error_size)
+{
+    if (!strstr(url, "method=song.getListData&"))
+        return preferences_transport(data, url, json, cookie, out, length, error, error_size);
+    *out = (unsigned char *)g_strdup("{\"results\":{\"data\":[{\"SNG_ID\":123456,\"SNG_TITLE\":\"Fixture song\","
+        "\"ART_NAME\":\"Fixture\",\"ALB_TITLE\":\"Fixture album\",\"TRACK_TOKEN\":\"synthetic\"}]}}");
+    *length = strlen((const char *)*out);
+    return 0;
+}
+
+static void check_lyrics_late_duration(GeezerApplication *app, GtkWindow *window)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    geezer_controller_test_set_transport(controller, late_duration_transport, NULL);
+    connect_playlist_account(controller);
+    geezer_controller_set_show_lyrics(controller, TRUE);
+    g_atomic_int_set(&lyric_reads, 0);
+    geezer_lyrics_test_request = fixture_follow;
+
+    /* Withhold the WAV header until Lyrics sees a verified recording with no duration. */
+    SourceAudio *audio = prepare_source_audio(geezer_controller_player(controller), "source-audio", 6000);
+    geezer_controller_open_uri(controller, FIXTURE_LINK);
+    while (geezer_controller_source_state(controller) != GEEZER_PLAYER_PLAYING) g_main_context_iteration(NULL, TRUE);
+    g_assert_true(geezer_controller_current(controller)->track->recording_verified);
+    guint64 serial = geezer_controller_current(controller)->serial;
+    g_action_group_activate_action(G_ACTION_GROUP(app), "lyrics", NULL);
+    GtkWidget *pane = find_named(GTK_WIDGET(window), "lyrics-pane");
+    while (!gtk_widget_get_mapped(pane)) g_main_context_iteration(NULL, TRUE);
+    g_assert_cmpint(geezer_controller_duration(controller), ==, 0);
+    g_assert_nonnull(find_visible_label(pane, "Waiting for track duration…"));
+    g_assert_cmpint(g_atomic_int_get(&lyric_reads), ==, 0);
+
+    start_source_audio(audio);
+    while (geezer_controller_duration(controller) <= 0) g_main_context_iteration(NULL, TRUE);
+    g_assert_cmpint(geezer_controller_duration(controller), ==, 30 * G_USEC_PER_SEC);
+    while (!find_label_if(pane, "Line 1", gtk_widget_get_mapped)) {
+        g_assert_null(find_visible_label(pane, "Lyrics unavailable for this track."));
+        g_main_context_iteration(NULL, TRUE);
+    }
+    g_assert_cmpuint(geezer_controller_current(controller)->serial, ==, serial);
+    g_assert_cmpint(g_atomic_int_get(&lyric_reads), ==, 1);
+    geezer_controller_stop(controller);
+    geezer_lyrics_test_request = NULL;
+}
+
+static void test_lyrics_late_duration(void) { run_display_fixture(check_lyrics_late_duration); }
 
 static void seek_slider(GeezerController *controller, GtkWidget *slider, gdouble seconds)
 {
@@ -10293,19 +10350,17 @@ static void check_find_favourites(GeezerApplication *app, GtkWindow *window) { c
 static void test_local_find_continuation(void) { run_display_fixture(check_local_find_continuation); }
 static void test_find_favourites(void) { run_display_fixture(check_find_favourites); }
 
-typedef struct { AudioPeer peer; gint fd; GThread *thread; } SourceAudio;
-
 static void source_audio_free(gpointer data)
 {
     SourceAudio *audio = data;
     atomic_store(&audio->peer.stop, true);
     shutdown(audio->peer.socket, SHUT_RDWR);
-    g_thread_join(audio->thread);
+    if (audio->thread) g_thread_join(audio->thread);
     close(audio->fd); close(audio->peer.socket);
     g_free(audio->peer.data); g_free(audio);
 }
 
-static void connect_source_audio_at(GeezerPlayer *player, const gchar *peer_key, guint rate)
+static SourceAudio *prepare_source_audio(GeezerPlayer *player, const gchar *peer_key, guint rate)
 {
     /* Give each load its own socket. Retain both peers through engine teardown:
      * the old stream can still be unwinding after Previous selects the new one. */
@@ -10317,9 +10372,9 @@ static void connect_source_audio_at(GeezerPlayer *player, const gchar *peer_key,
     audio_encrypt(audio->peer.data, audio->peer.length);
     atomic_init(&audio->peer.stop, false);
     atomic_init(&audio->peer.requests, 0);
-    audio->thread = g_thread_new("source-audio", audio_peer_run, &audio->peer);
     geezer_player_test_connect_fd(player, audio->fd);
     g_object_set_data_full(G_OBJECT(player), peer_key, audio, source_audio_free);
+    return audio;
 }
 
 static void assert_source_marker(GtkWidget *list, guint position, const gchar *icon)
@@ -16419,6 +16474,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/slider/repeat", test_slider_repeat);
     g_test_add_func("/gui/slider/next", test_slider_next);
     g_test_add_func("/gui/lyrics/lrclib", test_lyrics);
+    g_test_add_func("/gui/lyrics/late-duration", test_lyrics_late_duration);
     g_test_add_func("/gui/lyrics/follow", test_lyrics_follow);
     g_test_add_func("/gui/lyrics/privacy", test_lyrics_privacy);
 

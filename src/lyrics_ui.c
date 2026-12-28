@@ -243,6 +243,11 @@ static void refresh(Lyrics *l)
         return;
     }
     if (l->cancel) return;
+    gint64 duration = geezer_controller_duration(l->controller);
+    if (duration <= 0) {
+        status(l, "Waiting for track duration…", FALSE);
+        return;
+    }
     if (!l->serial) {
         l->serial = item->serial;
         l->id = g_strdup(item->track->id);
@@ -252,7 +257,7 @@ static void refresh(Lyrics *l)
     GeezerTrack *track = g_new0(GeezerTrack, 1);
     track->id = g_strdup(l->id);
     track->recording_verified = TRUE;
-    track->duration_us = geezer_controller_duration(l->controller);
+    track->duration_us = duration;
     /* A replacement stream still displays the requested song's metadata.
      * Let the worker resolve the actual recording rather than sending that title. */
     if (!g_strcmp0(item->source_track_id, l->id)) {
