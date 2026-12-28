@@ -1654,7 +1654,9 @@ static void test_catalogue_widgets(GeezerApplication *application, GtkWindow *wi
     GMenuModel *preview = inspect_preview_menu(top, target);
     assert_copy_link(preview, "/track/91");
     assert_track_mix(preview, "/mix/91");
-    assert_copy_link(button_menu_model(GTK_MENU_BUTTON(find_named(GTK_WIDGET(window), "detail-menu"))), "/artist/41");
+    GMenuModel *detail = button_menu_model(GTK_MENU_BUTTON(find_named(GTK_WIDGET(window), "detail-menu")));
+    assert_copy_link(detail, "/artist/41");
+    g_assert_null(find_menu_target(detail, "Play Artist Radio", "app.play-path")); /* Header already has Start Artist Radio. */
     assert_unbuilt_menu(GTK_MENU_BUTTON(find_named(sixth, "track-menu")));
     GVariant *album_target = find_menu_target(preview, "Open Album", "app.browse");
     g_assert_nonnull(album_target);
@@ -1943,11 +1945,21 @@ static void test_search_widgets(GeezerApplication *application, GtkWindow *windo
     geezer_application_test_display_listing(application, &mixed, all_path);
     gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
     g_assert_true(g_cancellable_is_cancelled(album_request));
+    GtkWidget *artists_section = find_named(overview, "search-section-artists");
+    GMenuModel *artist_actions = inspect_row_menu(GTK_MENU_BUTTON(find_named(artists_section, "card-menu")));
+    g_autoptr(GVariant) top = find_menu_target(artist_actions, "Play Top Tracks", "app.play-path");
+    g_assert_nonnull(top);
+    g_assert_cmpstr(g_variant_get_string(top, NULL), ==, "/artist/41/top");
+    g_autoptr(GVariant) radio = find_menu_target(artist_actions, "Play Artist Radio", "app.play-path");
+    g_assert_nonnull(radio);
+    g_action_group_activate_action(G_ACTION_GROUP(application), "play-path", radio);
+    assert_string_action(&actions, "play-path", "/artist/41/radio");
     GtkWidget *albums_section = find_named(overview, "search-section-albums");
     GtkMenuButton *album_menu = GTK_MENU_BUTTON(find_named(albums_section, "card-menu"));
     GMenuModel *album_actions = inspect_row_menu(album_menu);
     assert_copy_link(album_actions, "/album/51");
     assert_track_mix(album_actions, NULL);
+    g_assert_null(find_menu_target(album_actions, "Play Artist Radio", "app.play-path"));
     GVariant *open = find_menu_target(album_actions, "Open", "app.browse");
     g_assert_nonnull(open);
     g_assert_cmpstr(g_variant_get_string(open, NULL), ==, "/album/51");

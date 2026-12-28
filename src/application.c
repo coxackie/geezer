@@ -668,6 +668,12 @@ static GMenu *entry_menu(const GeezerRow *row, gboolean include_open)
     if (row->play_path && *row->play_path) {
         menu_action(play, row->kind == GEEZER_ENTITY_ARTIST ? "Play Top Tracks" : "Play",
                     row_play_action(row), row_play_target(row));
+        if (include_open && row->kind == GEEZER_ENTITY_ARTIST) {
+            g_autofree gchar *artist = geezer_service_favourite_path(row->path);
+            if (artist && g_str_has_prefix(artist, "/artist/"))
+                menu_action(play, "Play Artist Radio", "app.play-path",
+                            g_variant_new_take_string(g_strconcat(artist, "/radio", NULL)));
+        }
         queue_path_actions(play, row->play_path, row->kind);
     }
     if (include_open && row->path && *row->path && row->kind != GEEZER_ENTITY_TRACK)

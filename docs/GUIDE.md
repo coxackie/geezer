@@ -16,8 +16,10 @@
 - **Artist pages:** **Music** opens with Top Tracks and an inline Discography.
   Choose **Similar artists** to browse artist cards, or **Bio** to read a
   biography in your preferred language when Deezer provides one. These views
-  load on first use; Back restores the pane you left. Artist radio is in the
-  header menu. Discography groups Albums, EPs, Singles, Live Albums, Compilations
+  load on first use; Back restores the pane you left. Right-click an artist card
+  or open its ⋮ menu and choose **Play Artist Radio**. On the artist page,
+  choose **Start Artist Radio** from the header menu.
+  Discography groups Albums, EPs, Singles, Live Albums, Compilations
   and Other releases. Expand **Featured in** for guest appearances. Discography,
   expanded **Featured in** and **Similar artists** load more as you scroll near
   the bottom. Deezer sorts each discography section, including later pages,
