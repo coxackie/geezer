@@ -3,6 +3,27 @@
 See [Testing](TESTING.md) for how to repeat the checks and the
 [roadmap](ROADMAP.md#release-acceptance) for the release criteria.
 
+## 0.1.3 beta candidate — 28 December 2026
+
+A clean build of `cbc9df8` with the 0.1.3 release metadata passed
+**`make -j2 check-release`** in one run on Arch Linux x86-64 (GCC 16.2.1,
+GTK 4.24.2, libadwaita 1.10.0, GStreamer 1.28.10, cJSON 1.7.19, Mutter 51.2).
+All 652 core TAP cases, 28 stream checks and 164 GUI cases passed. Each of the
+11 deferred input cases passed on a fresh private compositor and session bus.
+No skips remained.
+
+The GUI checks covered reopening the Queue, lyrics with a late track duration,
+catalogue artwork, Find during navigation and collapsing **Featured in** during
+Back. All three [playback cases](#known-playback-issues) passed. The natural
+pair delivered 96,000 frames, one transition and one end event. This does not
+rule out intermittent stalls.
+
+The staged desktop files passed `desktop-file-validate` and
+`appstreamcli validate-tree --no-net --strict` (1.2.4). AppStream noted the
+capital letter in the desktop ID. GCC warned about the generated resource
+string length. The stripped executable was 773,624 bytes. These checks did
+not cover installed packages, manual desktop use or live accounts.
+
 ## 0.1.2 beta candidate — 26 December 2026
 
 A clean build of `0b0e956` with the 0.1.2 release metadata passed

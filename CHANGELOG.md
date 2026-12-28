@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3 — Public beta
+
+- Start artist radio without opening the artist page. Right-click an artist
+  card or open its ⋮ menu and choose **Play Artist Radio**.
+- Catalogue lists and grids load visible covers first and release artwork as
+  you scroll further away.
+- If you open **Lyrics** as a track starts, Geezer now waits for the track
+  duration before looking up lyrics instead of reporting no match.
+- Typing in **Find** while a page loads no longer carries over the previous
+  page’s selection and scroll position. **Back** restores the page’s own position.
+- Collapsing **Featured in** while returning to an artist with **Back** no
+  longer stops the discography from loading more releases as you scroll.
+- Fixed GTK layout warnings when starting Geezer or reopening the window with
+  **Queue** visible.
+- Geezer uses C23 overflow checks for network response sizes and explicitly
+  clears sensitive buffers before releasing them.
+
 ## 0.1.2 — Public beta
 
 - Search categories and **Related Artists** default to **Relevance**. **All Top

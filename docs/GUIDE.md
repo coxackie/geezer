@@ -343,10 +343,11 @@ Dragging, Move Up, Move Down and Clear Up Next are disabled while filtering.
 
 With **Show lyrics** enabled in [Account preferences](#privacy),
 use the microphone beside Queue or `Ctrl+L` to open Lyrics and look up the
-current track. It does not record audio. The bold line follows playback; click
-or activate a line to seek. Scroll to read ahead, then choose **Back to current
-line** to resume following. `Ctrl+J` switches back to Queue. Reopening Lyrics
-returns to the current line.
+current track. It does not record audio. If the track duration isn’t available
+yet, leave Lyrics open. Geezer starts the lookup once it knows the duration.
+The bold line follows playback; click or activate a line to seek. Scroll to
+read ahead, then choose **Back to current line** to resume following. `Ctrl+J`
+switches back to Queue. Reopening Lyrics returns to the current line.
 
 [**LRCLIB**](https://lrclib.net/docs) receives the artist, full title, album
 and duration. If the direct lookup finds no usable timed lyrics, Geezer makes

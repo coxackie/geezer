@@ -24,6 +24,15 @@
   <provides><binary>geezer</binary></provides>
   <supports><control>pointing</control><control>keyboard</control></supports>
   <releases>
+    <release version="0.1.3" date="2026-12-28" type="development">
+      <description>
+        <p>Start artist radio directly from an artist card’s menu.</p>
+        <p>Geezer now loads visible covers first. Find and Back keep your place
+        more reliably when browsing large collections and discographies.</p>
+        <p>Geezer waits for the track duration before looking up lyrics and
+        fixes layout warnings when the window opens with the Queue visible.</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-12-26" type="development">
       <description>
         <p>Sort search results, Related Artists and All Top Tracks by name,
