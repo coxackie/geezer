@@ -5383,6 +5383,8 @@ static void featured_toggled(GtkExpander *expander, GParamSpec *spec G_GNUC_UNUS
     if (expander != self->featured_expander || !self->window || self->pending_state || self->quit_pending) return;
     if (gtk_expander_get_expanded(expander)) show_artist_pane(self, 0);
     else {
+        /* A hidden Featured reply won't resume a deferred Back restore. */
+        if (self->scroll_state && !self->restore_source) cancel_page_restore(self);
         geezer_controller_set_artist_find(self->controller, GEEZER_ARTIST_FEATURED, FALSE);
         clear_pane_cards(self);
         self->featured_restore = 0;

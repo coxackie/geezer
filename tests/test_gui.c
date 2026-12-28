@@ -14452,6 +14452,40 @@ static void scroll_cached_cards(GtkWindow *window, GtkWidget *grid, guint target
     g_assert_cmpuint(widget_child_count(grid), ==, target);
 }
 
+static void check_featured_collapse_back(GeezerApplication *app, GtkWindow *window)
+{
+    gtk_window_set_default_size(window, 760, 620);
+    ArtistPanesUi *ui = start_artist_pages(app, window, TRUE);
+    GeezerController *controller = geezer_application_test_controller(app);
+    scroll_release_batch(window);
+    assert_release_group(artist_groups(window, 1), 0, "Albums", 24);
+    gtk_expander_set_expanded(featured_expander(window), TRUE);
+    wait_featured_reads(controller, ui, 1);
+    GeezerPageState *saved = geezer_application_test_page_state(app);
+    g_assert_cmpfloat(saved->scroll, >, 0);
+    geezer_page_state_free(saved);
+
+    geezer_application_test_navigate(app, "/artist/77/top");
+    while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
+    g_assert_cmpstr(geezer_controller_path(controller), ==, "/artist/77/top");
+    g_action_group_activate_action(G_ACTION_GROUP(app), "back", NULL);
+    while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
+    /* Collapse before the next main-context iteration can deliver Featured. */
+    GtkExpander *expander = featured_expander(window);
+    g_assert_true(gtk_expander_get_expanded(expander));
+    g_assert_true(geezer_controller_artist_pane_loading(controller, GEEZER_ARTIST_FEATURED));
+    gtk_expander_set_expanded(expander, FALSE);
+    wait_featured_reads(controller, ui, 2);
+    assert_release_group(artist_groups(window, 1), 0, "Albums", 24);
+    scroll_release_batch(window);
+    assert_release_group(artist_groups(window, 1), 0, "Albums", 36);
+    gtk_expander_set_expanded(expander, TRUE);
+    wait_featured_reads(controller, ui, 2);
+    assert_card_path(featured_grid(expander), 0, "/album/701");
+}
+
+static void test_featured_collapse_back(void) { run_display_fixture(check_featured_collapse_back); }
+
 static void check_featured_priority(GeezerApplication *app, GtkWindow *window)
 {
     gtk_window_set_default_size(window, 760, 620);
@@ -16628,6 +16662,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/local-find/similar-departure", test_similar_departure);
     g_test_add_func("/gui/artist-featured/find-paging", test_artist_featured_find_paging);
     g_test_add_func("/gui/artist-featured/sort-empty-back", test_artist_featured_sort_empty_back);
+    g_test_add_func("/gui/artist-featured/collapse-back", test_featured_collapse_back);
     g_test_add_func("/gui/artist-panes/card-lifetime", test_artist_card_lifetime);
     g_test_add_func("/gui/artist-panes/similar-scroll", test_similar_scroll);
     g_test_add_func("/gui/artist-panes/switches", test_artist_pane_switches);
