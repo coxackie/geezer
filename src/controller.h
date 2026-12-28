@@ -280,9 +280,12 @@ gboolean geezer_controller_queue_listing_tracked(GeezerController *self,
  * The current occurrence resumes without replacing its queue or resolving
  * its media again. */
 void geezer_controller_play_listing(GeezerController *self, guint position);
-/* Validate as for open_uri without playing. Returns an owned local path for
- * deferred Open, or NULL on rejection. */
-gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri);
+/* Silently recognise direct Deezer HTTPS links only, never local routes.
+ * Returns an owned track, album, artist or playlist path, or NULL. */
+gchar *geezer_controller_link_path(const gchar *uri);
+/* Explicit Open also accepts shorthand paths and reports invalid input.
+ * Only the UI can navigate to an artist. Returns an owned path or NULL. */
+gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri, gboolean allow_artist);
 /* TRUE identifies a supported Deezer track, album or playlist link/path, not
  * successful playback. Unsupported inputs emit error() without starting work,
  * changing playback or blocking a deferred restore. */

@@ -344,8 +344,10 @@ bookmark for an ordinary resolve on Play; neither retries in the background.
   queue or bookmark. A changed shuffle order affects only future rows.
 
 Keep filesystem work on workers and pass detached snapshots, not live controller
-structs. An explicit Open, account change or newer layout edit must win over a
-late read of the corresponding state. Extend the typed fields in `session.h`.
+structs. An explicit playback Open, account change or newer layout edit must win
+over a late read of the corresponding state. Artist links and links submitted
+through Search are navigation only. At startup a deferred artist link takes the
+place of Home, not the restored queue. Extend the typed fields in `session.h`.
 Optional artwork follows the other metadata strings: absent or null is fine, a string
 must be a valid cover ID to be retained, and a wrong JSON type rejects the
 snapshot. V1 ignores unknown members, rejects unsupported versions, and bounds

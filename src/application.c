@@ -2746,7 +2746,8 @@ static void search_activate(GtkSearchEntry *entry, GeezerApplication *self)
         return;
     }
     if (!*query) { g_free(query); dismiss_suggestions(self); return; }
-    gchar *path = geezer_search_build_route(query, self->search_filter);
+    gchar *path = geezer_controller_link_path(query);
+    if (!path) path = geezer_search_build_route(query, self->search_filter);
     navigate(self, path);
     g_free(query); g_free(path);
 }
@@ -2770,18 +2771,20 @@ static void dismiss_suggestions(GeezerApplication *self)
     self->updating_suggestions = FALSE;
 }
 
-static void update_search_filter_visibility(GeezerApplication *self)
+/* Links are destinations, not queries. Show filters for text from the first
+ * character; only offer suggestions from the second. */
+static gboolean update_search_filters(GeezerApplication *self)
 {
-    if (!self->search || !self->search_filter_bar) return;
-    const gchar *text = gtk_editable_get_text(GTK_EDITABLE(self->search));
-    while (*text && g_unichar_isspace(g_utf8_get_char(text)))
-        text = g_utf8_next_char(text);
-    gboolean visible = *text != '\0';
+    if (!self->search || !self->search_filter_bar) return FALSE;
+    g_autofree gchar *query = geezer_search_query_normalize(gtk_editable_get_text(GTK_EDITABLE(self->search)));
+    g_autofree gchar *link = geezer_controller_link_path(query);
+    gboolean visible = query && *query && !link;
     GtkWidget *focus = self->window ? gtk_window_get_focus(GTK_WINDOW(self->window)) : NULL;
     if (!visible && focus && (focus == self->search_filter_bar ||
         gtk_widget_is_ancestor(focus, self->search_filter_bar)))
         gtk_widget_grab_focus(GTK_WIDGET(self->search));
     gtk_widget_set_visible(self->search_filter_bar, visible);
+    return visible && g_utf8_strlen(query, -1) >= 2;
 }
 
 static void sync_search_controls(GeezerApplication *self, const gchar *query, GeezerSearchFilter filter)
@@ -2793,7 +2796,7 @@ static void sync_search_controls(GeezerApplication *self, const gchar *query, Ge
         if (self->search_filters[i])
             gtk_toggle_button_set_active(self->search_filters[i], i == self->search_filter);
     /* Restored text skips the normal changed handler, including visibility. */
-    update_search_filter_visibility(self);
+    update_search_filters(self);
     self->changing_search = FALSE;
 }
 
@@ -2808,16 +2811,12 @@ static gboolean suggest_after_delay(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static void search_text_changed(GtkEditable *entry, GeezerApplication *self)
+static void search_text_changed(GtkEditable *entry G_GNUC_UNUSED, GeezerApplication *self)
 {
     if (self->changing_search || !self->window || self->shutting_down) return;
-    update_search_filter_visibility(self);
     dismiss_suggestions(self);
-    gchar *query = geezer_search_query_normalize(gtk_editable_get_text(entry));
-    if (query && g_utf8_strlen(query, -1) >= 2 &&
-        geezer_controller_authenticated(self->controller))
+    if (update_search_filters(self) && geezer_controller_authenticated(self->controller))
         self->suggestion_source = g_timeout_add(350, suggest_after_delay, self);
-    g_free(query);
 }
 
 static void search_focus_enter(GtkEventControllerFocus *focus, GeezerApplication *self)
@@ -2849,7 +2848,7 @@ static void search_filter_toggled(GtkToggleButton *button, GeezerApplication *se
 {
     if (self->changing_search || !gtk_toggle_button_get_active(button)) return;
     self->search_filter = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "search-filter"));
-    search_activate(self->search, self);
+    if (gtk_widget_get_visible(self->search_filter_bar)) search_activate(self->search, self);
 }
 
 static const gchar *suggestion_path(GeezerApplication *self, GtkWidget *row)
@@ -7048,6 +7047,12 @@ static void sync_lyrics(GeezerController *controller, GeezerApplication *self)
     gtk_application_set_accels_for_action(GTK_APPLICATION(self), "app.lyrics", keys);
 }
 
+static void open_path(GeezerApplication *self, const gchar *path)
+{
+    if (g_str_has_prefix(path, "/artist/")) navigate(self, path);
+    else geezer_controller_play_path(self->controller, path, FALSE);
+}
+
 static void account_changed(GeezerController *controller, GeezerApplication *self)
 {
     sync_lyrics(controller, self);
@@ -7089,7 +7094,7 @@ static void account_changed(GeezerController *controller, GeezerApplication *sel
     refresh_account_window(self);
     if (self->connecting) {
         self->connecting = FALSE;
-        if (connected && self->pending_open) geezer_controller_play_path(controller, self->pending_open, FALSE);
+        if (connected && self->pending_open) open_path(self, self->pending_open);
         if (connected && self->pending_session) geezer_controller_restore_session(controller, self->pending_session);
         g_clear_pointer(&self->pending_open, g_free);
         g_clear_pointer(&self->pending_session, geezer_session_free);
@@ -7445,19 +7450,22 @@ static void mpris_seek(gpointer data, gint64 position, gboolean past_end)
     if (past_end) geezer_controller_seek_past_end(self->controller);
     else geezer_controller_seek(self->controller, position);
 }
-static gboolean open_link(GeezerApplication *self, const gchar *uri)
+static gboolean open_link(GeezerApplication *self, const gchar *uri, gboolean allow_artist)
 {
-    if (!self->connecting) return geezer_controller_open_uri(self->controller, uri);
-    g_autofree gchar *path = geezer_controller_parse_open_uri(self->controller, uri);
+    if (!self->connecting && !allow_artist) return geezer_controller_open_uri(self->controller, uri);
+    g_autofree gchar *path = geezer_controller_parse_open_uri(self->controller, uri, allow_artist);
     if (!path) return FALSE;
     g_clear_pointer(&self->pending_open, g_free);
-    if (geezer_controller_authenticated(self->controller)) geezer_controller_play_path(self->controller, path, FALSE);
-    else self->pending_open = g_steal_pointer(&path);
+    /* Verification can precede account_changed(). Playback can win over
+     * restore immediately, but navigation must wait for the history reset. */
+    if (self->connecting && (!geezer_controller_authenticated(self->controller) || g_str_has_prefix(path, "/artist/")))
+        self->pending_open = g_steal_pointer(&path);
+    else open_path(self, path);
     return TRUE;
 }
 static gboolean mpris_open(gpointer data, const gchar *uri, GError **error)
 {
-    if (open_link(GEEZER_APPLICATION(data), uri)) return TRUE;
+    if (open_link(GEEZER_APPLICATION(data), uri, FALSE)) return TRUE;
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Expected a Deezer track, album or playlist link.");
     return FALSE;
 }
@@ -7612,7 +7620,7 @@ static void link_response(AdwAlertDialog *dialog, const gchar *response, GeezerA
 {
     if (!strcmp(response, "open")) {
         GtkEditable *entry = g_object_get_data(G_OBJECT(dialog), "entry");
-        open_link(self, gtk_editable_get_text(entry));
+        open_link(self, gtk_editable_get_text(entry), TRUE);
     }
 }
 
@@ -7620,7 +7628,7 @@ static void action_open_link(GSimpleAction *action, GVariant *parameter, gpointe
 {
     (void)action; (void)parameter;
     GeezerApplication *self = data;
-    AdwDialog *dialog = adw_alert_dialog_new("Open Deezer Link", "Paste a track, album, or playlist link.");
+    AdwDialog *dialog = adw_alert_dialog_new("Open Deezer Link", "Play a track, album or playlist, or open an artist page.");
     GtkWidget *entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "https://www.deezer.com/album/…");
     adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), entry);
@@ -7964,7 +7972,7 @@ static void application_open(GApplication *application, GFile **files, gint coun
     application_activate(application);
     if (self->failed || self->quit_pending || !count) return;
     gchar *uri = g_file_get_uri(files[0]);
-    if (open_link(self, uri) && count > 1)
+    if (open_link(self, uri, TRUE) && count > 1)
         show_error(NULL, "Geezer opens one Deezer link at a time.", self);
     g_free(uri);
 }
@@ -8208,6 +8216,9 @@ void geezer_application_test_reset_navigation(GeezerApplication *self)
     update_back(self);
     update_page_controls(self);
 }
+
+gboolean geezer_application_test_suggestion_pending(GeezerApplication *self)
+{ return self->suggestion_source != 0; }
 
 void geezer_application_test_display_suggestions(GeezerApplication *self,
     const GeezerListing *listing, const gchar *query, GeezerSearchFilter filter,

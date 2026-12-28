@@ -35,6 +35,7 @@ static void connect_source_audio(GeezerPlayer *player, const gchar *peer_key)
 { connect_source_audio_at(player, peer_key, 8000); }
 
 #define FIXTURE_LINK "https://www.deezer.com/track/123456"
+#define ARTIST_LINK "https://www.deezer.com/fr/artist/77/?source=fixture#section"
 
 /* Resource validation deliberately does not initialize GTK. It is useful on
  * build servers, but is not a substitute for the display-dependent test. */
@@ -9867,18 +9868,75 @@ static void check_suggestion_play(GeezerApplication *app, GtkWindow *window)
 
 static void test_suggestion_play(void) { run_private_mutter_fixture(check_suggestion_play); }
 
-static void check_link_title(GeezerApplication *app, GtkWindow *window)
+static void open_link_dialog(GtkWindow *window, const gchar *link)
 {
-    GeezerController *controller = geezer_application_test_controller(app);
-    connect_playback_account(controller);
-    connect_source_audio(geezer_controller_player(controller), "source-audio");
     GtkWidget *header = find_named(GTK_WIDGET(window), "window-header");
     g_assert_true(has_menu_action(header, "app.open-link"));
     g_assert_true(gtk_widget_activate_action(header, "app.open-link", NULL));
     AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window)));
     GtkEditable *entry = GTK_EDITABLE(adw_alert_dialog_get_extra_child(dialog));
-    gtk_editable_set_text(entry, FIXTURE_LINK);
+    gtk_editable_set_text(entry, link);
     click_response(window, dialog, "open");
+}
+
+static void check_search_links(GeezerApplication *app, GtkWindow *window)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    connect_playback_account(controller);
+    GtkWidget *search = find_named(GTK_WIDGET(window), "search-entry");
+    GtkWidget *filters = find_named(GTK_WIDGET(window), "search-filters");
+    CatalogueActions actions = {0};
+    geezer_application_test_set_action_sink(app, catalogue_action, &actions);
+    g_assert_true(gtk_widget_grab_focus(search));
+    gtk_editable_set_text(GTK_EDITABLE(search), "music");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(find_named(filters, "search-filter-albums")), TRUE);
+    const gchar *text[] = {"/track/123456", "https://deezer.com.example.org/album/12", "https://deezer.com/artist/0",
+        "https://deezer.com/artist/77/top", "https://deezer.com/playlist/123456789012345678901234567890123",
+        "http://deezer.com/track/123456", "https://link.deezer.com/s/fixture"};
+    for (guint i = 0; i < G_N_ELEMENTS(text); ++i) {
+        gtk_editable_set_text(GTK_EDITABLE(search), text[i]);
+        g_assert_true(gtk_widget_get_visible(filters));
+        g_assert_true(geezer_application_test_suggestion_pending(app));
+        g_signal_emit_by_name(search, "activate");
+        g_autofree gchar *route = geezer_search_build_route(text[i], GEEZER_SEARCH_ALBUM);
+        assert_ordered_page_action(&actions, route, 0, 0, GEEZER_RELEASE_ORDER_RANK);
+    }
+    const struct { const gchar *url, *path; } links[] = {
+        {"  " FIXTURE_LINK "\u00a0", "/track/123456"}, {ARTIST_LINK, "/artist/77"},
+        {"https://deezer.com/album/51/", "/album/51"}, {"https://deezer.com/en/playlist/61#x", "/playlist/61"}
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(links); ++i) {
+        guint before = actions.calls;
+        gtk_editable_set_text(GTK_EDITABLE(search), links[i].url);
+        g_assert_cmpuint(actions.calls, ==, before);
+        g_assert_false(geezer_application_test_suggestion_pending(app));
+        g_assert_false(gtk_widget_get_visible(filters));
+        g_signal_emit_by_name(search, "activate");
+        assert_ordered_page_action(&actions, links[i].path, 0, 0, GEEZER_RELEASE_ORDER_RANK);
+    }
+    gtk_editable_set_text(GTK_EDITABLE(search), "music");
+    g_assert_true(gtk_widget_get_visible(filters));
+    g_signal_emit_by_name(search, "activate");
+    assert_ordered_page_action(&actions, "/search/album?q=music", 0, 0, GEEZER_RELEASE_ORDER_RANK);
+    geezer_application_test_set_action_sink(app, NULL, NULL);
+    g_free(actions.name);
+    g_variant_unref(actions.target);
+    gtk_editable_set_text(GTK_EDITABLE(search), FIXTURE_LINK);
+    g_signal_emit_by_name(search, "activate");
+    while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
+    g_assert_cmpstr(geezer_controller_path(controller), ==, "/track/123456");
+    g_assert_cmpuint(geezer_controller_listing(controller)->length, ==, 1);
+    g_assert_cmpuint(geezer_controller_queue(controller)->len, ==, 0);
+}
+
+static void test_search_links(void) { run_display_fixture(check_search_links); }
+
+static void check_link_title(GeezerApplication *app, GtkWindow *window)
+{
+    GeezerController *controller = geezer_application_test_controller(app);
+    connect_playback_account(controller);
+    connect_source_audio(geezer_controller_player(controller), "source-audio");
+    open_link_dialog(window, FIXTURE_LINK);
     while (geezer_controller_position(controller) <= 0) g_main_context_iteration(NULL, TRUE);
     geezer_controller_pause(controller);
     GtkWidget *title = player_title_button(window);
@@ -9898,8 +9956,16 @@ static void check_link_title(GeezerApplication *app, GtkWindow *window)
         g_assert_cmpuint(geezer_controller_queue_revision(controller), ==, revision);
         g_assert_cmpint(geezer_controller_state(controller), ==, GEEZER_PLAYER_PAUSED);
     }
+    CatalogueActions actions = {0};
+    geezer_application_test_set_action_sink(app, catalogue_action, &actions);
+    open_link_dialog(window, ARTIST_LINK);
+    assert_ordered_page_action(&actions, "/artist/77", 0, 0, GEEZER_RELEASE_ORDER_RANK);
+    g_assert_cmpuint(geezer_controller_queue_revision(controller), ==, revision);
+    g_assert_cmpint(geezer_controller_state(controller), ==, GEEZER_PLAYER_PAUSED);
+    geezer_application_test_set_action_sink(app, NULL, NULL);
+    g_free(actions.name);
+    g_variant_unref(actions.target);
     geezer_controller_stop(controller);
-
 }
 
 static void test_link_title(void)
@@ -15321,6 +15387,9 @@ static int startup_link_transport(void *data, const char *url, const char *json,
 {
     if (strstr(url, "method=deezer.getUserData&") && g_atomic_int_compare_and_exchange(&startup_auth_held, FALSE, TRUE))
         g_assert_nonnull(g_async_queue_timeout_pop(data, 10 * G_USEC_PER_SEC));
+    if (strstr(url, "method=artist.") || strstr(url, "/artist/77") || strstr(url, "https://pipe.deezer.com/") ||
+        strstr(url, "https://auth.deezer.com/"))
+        return ordered_artist_transport(NULL, url, json, cookie, out, length, error, size);
     return preferences_transport(NULL, url, json, cookie, out, length, error, size);
 }
 
@@ -15336,16 +15405,18 @@ static void startup_link_reply(GObject *source G_GNUC_UNUSED, GAsyncResult *resu
     *(GAsyncResult **)data = g_object_ref(result);
 }
 
-static void interrupt_startup_link(GeezerApplication *app, GFile **files G_GNUC_UNUSED, gint count,
+static void interrupt_startup_link(GeezerApplication *app, GFile **files, gint count,
                                    const gchar *hint G_GNUC_UNUSED, GAsyncQueue *gate)
 {
     g_assert_cmpint(count, ==, 1);
     g_assert_true(geezer_application_connecting(app));
+    g_autofree gchar *uri = g_file_get_uri(files[0]);
+    gboolean artist = !strcmp(uri, ARTIST_LINK);
     /* Address only this application's connection, never another player's name. */
     GDBusConnection *bus = g_application_get_dbus_connection(G_APPLICATION(app));
     GAsyncResult *result = NULL;
     g_dbus_connection_call(bus, g_dbus_connection_get_unique_name(bus), GEEZER_MPRIS_PATH,
-        "org.mpris.MediaPlayer2.Player", "OpenUri", g_variant_new("(s)", "https://example.invalid/track/99"),
+        "org.mpris.MediaPlayer2.Player", "OpenUri", g_variant_new("(s)", artist ? "https://example.invalid/track/99" : ARTIST_LINK),
         G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, startup_link_reply, &result);
     while (!result) g_main_context_iteration(NULL, TRUE);
     g_autoptr(GError) error = NULL;
@@ -15354,15 +15425,23 @@ static void interrupt_startup_link(GeezerApplication *app, GFile **files G_GNUC_
     g_assert_true(geezer_application_connecting(app));
     g_async_queue_push(gate, GINT_TO_POINTER(1));
     GeezerController *controller = geezer_application_test_controller(app);
-    while (!geezer_controller_current(controller)) g_main_context_iteration(NULL, TRUE);
-    g_assert_cmpstr(geezer_controller_current(controller)->source_track_id, ==, "123456");
     g_assert_null(reply);
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
-    while (geezer_controller_position(controller) <= 0) g_main_context_iteration(NULL, TRUE);
+    while (!geezer_controller_current(controller)) g_main_context_iteration(NULL, TRUE);
+    if (artist) {
+        while (geezer_controller_browsing(controller)) g_main_context_iteration(NULL, TRUE);
+        g_assert_cmpstr(geezer_controller_path(controller), ==, "/artist/77");
+        g_assert_cmpint(geezer_controller_listing(controller)->kind, ==, GEEZER_ENTITY_ARTIST);
+        g_assert_cmpstr(geezer_controller_current(controller)->source_track_id, ==, "123457");
+        g_assert_cmpint(geezer_controller_state(controller), ==, GEEZER_PLAYER_PAUSED);
+    } else {
+        g_assert_cmpstr(geezer_controller_current(controller)->source_track_id, ==, "123456");
+        while (geezer_controller_position(controller) <= 0) g_main_context_iteration(NULL, TRUE);
+    }
     g_action_group_activate_action(G_ACTION_GROUP(app), "quit", NULL);
 }
 
-static void test_startup_link(void)
+static void test_startup_link(gconstpointer data)
 {
     if (!require_gui_display()) return;
     if (!g_test_subprocess()) { trap_gui_fixture(); return; }
@@ -15377,13 +15456,14 @@ static void test_startup_link(void)
     item->serial = 7;
     g_ptr_array_add(previous->items, item);
     previous->cursor = 0;
+    previous->resumable = TRUE;
     g_assert_true(geezer_session_save(previous, NULL));
     geezer_session_free(previous);
     g_autoptr(GAsyncQueue) gate = g_async_queue_new();
     g_autoptr(GeezerApplication) app = new_window_fixture();
     g_signal_connect_after(app, "startup", G_CALLBACK(install_startup_link_transport), gate);
     g_signal_connect_after(app, "open", G_CALLBACK(interrupt_startup_link), gate);
-    char *args[] = {"geezer-startup-link", FIXTURE_LINK, NULL};
+    char *args[] = {"geezer-startup-link", data ? ARTIST_LINK : FIXTURE_LINK, NULL};
     g_assert_cmpint(g_application_run(G_APPLICATION(app), 2, args), ==, 0);
     g_assert_true(g_atomic_int_get(&startup_auth_held));
 }
@@ -16626,6 +16706,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/local-find/playlist-refresh-at-limit", test_playlist_refresh_at_limit);
     g_test_add_func("/gui/local-find/track-retry", test_find_track_retry);
     g_test_add_func("/gui/local-find/reveal", test_local_find_reveal);
+    g_test_add_func("/gui/search/links", test_search_links);
     g_test_add_func("/gui/search/suggestion-actions", test_suggestion_actions);
     g_test_add_func("/gui/search/suggestion-play", test_suggestion_play);
     g_test_add_func("/gui/playlist-edit/track-menus", test_playlist_track_menus);
@@ -16724,7 +16805,8 @@ int main(int argc, char **argv)
     g_test_add_data_func("/gui/window-quit/account", GINT_TO_POINTER(TRUE), test_window_quit);
     g_test_add_data_func("/gui/window-read-failure/untouched", GINT_TO_POINTER(FALSE), test_window_read_failure);
     g_test_add_data_func("/gui/window-read-failure/edit", GINT_TO_POINTER(TRUE), test_window_read_failure);
-    g_test_add_func("/gui/startup-link", test_startup_link);
+    g_test_add_data_func("/gui/startup-link", NULL, test_startup_link);
+    g_test_add_data_func("/gui/startup-artist-link", GINT_TO_POINTER(TRUE), test_startup_link);
     g_test_add_func("/gui/playback-session", test_playback_session);
     for (guint i = 0; i < G_N_ELEMENTS(session_launches); ++i)
         g_test_add_data_func(session_launches[i], GUINT_TO_POINTER(i), run_session_launch);

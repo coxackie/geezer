@@ -11336,7 +11336,8 @@ static void assert_unsupported_opens(Fixture *f)
 {
     const gchar *inputs[] = {NULL, "", "music.wav", "/tmp/fixture.wav", "file:///track/17",
         "https://example.invalid/track/17", "https://www.deezer.com.example.invalid/track/17",
-        "https://www.deezer.com/en/track/title", "/album/0", "/track/17.wav", "/playlist/12/track/17"};
+        "https://www.deezer.com/en/track/title", "/album/0", "/track/17.wav", "/playlist/12/track/17",
+        "https://www.deezer.com/artist/77", "/artist/77"};
     guint requests = f->requests, errors = f->errors;
     for (guint i = 0; i < G_N_ELEMENTS(inputs); ++i) {
         g_assert_false(geezer_controller_open_uri(f->controller, inputs[i]));

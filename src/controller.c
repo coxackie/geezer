@@ -2174,10 +2174,11 @@ static void take_identity(GeezerController *self, gchar *id, gchar *name, gchar 
 
 static void announce_account(GeezerController *self)
 {
-    guint64 generation = self->auth_generation;
+    guint64 generation = self->auth_generation, navigation = self->browse_generation;
     g_signal_emit(self, signals[ACCOUNT_CHANGED], 0);
     if (!self->authenticated || self->shutting_down || generation != self->auth_generation) return;
-    geezer_controller_browse(self, "/", FALSE);
+    /* A deferred artist link may already have selected the initial page. */
+    if (navigation == self->browse_generation) geezer_controller_browse(self, "/", FALSE);
     if (generation == self->auth_generation) geezer_controller_refresh_favourites(self);
 }
 
@@ -4213,25 +4214,40 @@ void geezer_controller_play_listing(GeezerController *self, guint position)
     replace_collection(self, job, REPLACE_EXPLICIT, TRUE, FALSE);
 }
 
-gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri)
+static gchar *parse_link(const gchar *uri)
 {
-    if (self->shutting_down || self->session_mutating) return NULL;
-    g_autofree gchar *path = geezer_controller_collection_path(uri ? uri : "");
+    if (!uri) return NULL;
+    g_autofree gchar *path = geezer_controller_collection_path(uri);
     path[strcspn(path, "?#")] = '\0'; /* Shorthand paths may carry the same suffixes as public links. */
     gchar *id = (g_str_has_prefix(path, "/track/") || g_str_has_prefix(path, "/album/")) ? path + 7 :
+                g_str_has_prefix(path, "/artist/") ? path + 8 :
                 g_str_has_prefix(path, "/playlist/") ? path + 10 : NULL;
     gsize digits = id ? strspn(id, "0123456789") : 0;
-    if (!digits || digits > 32 || strspn(id, "0") == digits || (id[digits] && strcmp(id + digits, "/"))) {
-        report(self, "Open a Deezer track, album, or playlist link.");
+    if (!digits || digits > 32 || strspn(id, "0") == digits || (id[digits] && strcmp(id + digits, "/")))
         return NULL;
-    }
     id[digits] = '\0';
     return g_steal_pointer(&path);
 }
 
+gchar *geezer_controller_link_path(const gchar *uri)
+{
+    return uri && g_str_has_prefix(uri, "https://") ? parse_link(uri) : NULL;
+}
+
+gchar *geezer_controller_parse_open_uri(GeezerController *self, const gchar *uri, gboolean allow_artist)
+{
+    if (self->shutting_down || self->session_mutating) return NULL;
+    gchar *path = parse_link(uri);
+    if (path && (allow_artist || !g_str_has_prefix(path, "/artist/"))) return path;
+    g_free(path);
+    report(self, allow_artist ? "Open a Deezer track, album, artist or playlist link." :
+                                "Open a Deezer track, album or playlist link.");
+    return NULL;
+}
+
 gboolean geezer_controller_open_uri(GeezerController *self, const gchar *uri)
 {
-    g_autofree gchar *path = geezer_controller_parse_open_uri(self, uri);
+    g_autofree gchar *path = geezer_controller_parse_open_uri(self, uri, FALSE);
     if (!path) return FALSE;
     geezer_controller_play_path(self, path, FALSE);
     return TRUE;

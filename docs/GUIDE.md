@@ -386,6 +386,11 @@ or cover in Now Playing. With the item focused, use `Shift+F10` or the Menu key.
 The link points to the catalogue, not the audio stream. Copying a playlist link
 does not change who can access it.
 
+Paste a direct Deezer link into **Search Deezer** and press `Enter` to view
+that track, album, artist or playlist without changing playback or the queue.
+Geezer skips suggestions for recognised links. Use the full `deezer.com` or
+`www.deezer.com` HTTPS address, not a shortened share link.
+
 Artist and album captions are navigation links. Album rows omit repeated album
 metadata and show additional artist credits where available. Their numbers
 are the original track numbers, including restarts on later disks. Tracks Deezer
@@ -525,10 +530,12 @@ Only the matching verified account can restore a queue. For faster resume,
 Geezer requests and buffers the current track at the saved position unless the
 system marks the connection as metered. It stays paused: no audio or listening
 report until you press Play. After five minutes unused, Geezer discards the
-stream but keeps your position.
-**Open Deezer Link…** accepts a track, album or playlist link and takes precedence
-over a pending restore. This is local clean-exit state, not crash recovery or
-cross-device sync.
+stream but keeps your position. This is local clean-exit state, not crash
+recovery or cross-device sync.
+
+Use **Open Deezer Link…** or launch Geezer with a track, album or playlist link
+to start playback. This takes precedence over a pending queue restore. An artist
+link opens the artist page without changing playback or interrupting a restore.
 
 `Ctrl+F` focuses global Deezer search. `F10` opens the main menu and
 `Ctrl+?` opens Keyboard Shortcuts.

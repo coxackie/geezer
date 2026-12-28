@@ -55,6 +55,7 @@ guint64 geezer_application_test_queue_revision(GeezerApplication *application);
 void geezer_application_test_navigate(GeezerApplication *application, const gchar *path);
 GeezerPageState *geezer_application_test_page_state(GeezerApplication *application);
 void geezer_application_test_reset_navigation(GeezerApplication *application);
+gboolean geezer_application_test_suggestion_pending(GeezerApplication *application);
 void geezer_application_test_display_suggestions(GeezerApplication *application,
     const GeezerListing *listing, const gchar *query, GeezerSearchFilter filter,
     const gchar *error);

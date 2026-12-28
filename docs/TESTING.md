@@ -125,6 +125,7 @@ below use the [private display](#focused-private-display) unless noted.
 | Worker admission | `test_controller`: `/controller/reads`, `/controller/listening`; `test_listening` | Hold workers and their delivery separately. Check cancellation, reentrant shutdown and exactly one completion per tracked batch. |
 | Service requests and writes | `test_service`: `/service/request-allocation-failures`, `/service/playlist`, `/service/playlist/create`; `test_controller`: `/controller/playlist` | No partial dispatch, guessed ownership or repeated write after a lost reply. |
 | Browsing and Find | `test_gui`: `/gui/local-find/long-sort`, `/gui/artist-panes/card-lifetime`, `/gui/catalogue-row-ownership`, `/gui/playlist-album-link` | A late duplicate stays selected. Escape restores the ordinary prefix; hidden views release their rows. |
+| Deezer links | `test_gui`: `/gui/search/links`, `/gui/player-title/link`, `/gui/startup-link`, `/gui/startup-artist-link`; `test_controller`: `/controller/open-rejection` | Search browses without suggesting or playing. Artist links preserve the queue. Only playable links can override restore or pass MPRIS `OpenUri`. |
 | Artwork and Home | `test_artwork`; `test_gui`: `/gui/widget-artwork`, `/gui/home/albums`, `/gui/mpris-artwork-session` | An equivalent bind can retry a failed cover. Late artist data updates the existing menu. Desktop exports outlive the window. |
 
 For example:
