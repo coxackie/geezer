@@ -14996,6 +14996,69 @@ static void check_detail_backdrop(GeezerApplication *app, GtkWindow *window)
 
 static void test_detail_backdrop(void) { run_display_fixture(check_detail_backdrop); }
 
+static GObject *catalogue_picture(GtkWidget *view, const gchar *path)
+{
+    GtkWidget *row = find_playlist_card(view, path);
+    g_assert_nonnull(row);
+    g_assert_true(gtk_widget_get_mapped(row));
+    return g_object_get_data(G_OBJECT(row), "picture");
+}
+
+static void check_catalogue_artwork_viewport(GeezerApplication *app, GtkWindow *window)
+{
+    for (guint grid = 0; grid < 2; ++grid) {
+        GeezerEntry entries[96];
+        gchar paths[96][24];
+        for (guint i = 0; i < G_N_ELEMENTS(entries); ++i) {
+            g_snprintf(paths[i], sizeof paths[i], "/%s/%u", grid ? "album" : "track", i + 1);
+            entries[i] = (GeezerEntry){.kind=grid ? GEEZER_ENTITY_ALBUM : GEEZER_ENTITY_TRACK,
+                .path=paths[i], .title="Fixture", .art_uri=paths[i]};
+        }
+        GeezerListing listing = {.entries=entries, .length=G_N_ELEMENTS(entries), .playable=!grid};
+        const gchar *name = grid ? "browser-grid" : "browser-list", *path = grid ? "/albums" : "/loved";
+        GtkWidget *view = find_named(GTK_WIDGET(window), name);
+        /* Local paths fail without a fetch. Hold those replies separately so an
+         * old failure can arrive after the same cover has been requested again. */
+        g_autoptr(GMainContext) initial = g_main_context_new(), current = g_main_context_new();
+        g_main_context_push_thread_default(initial);
+        geezer_application_test_display_listing(app, &listing, path);
+        GtkAdjustment *adj = browser_scroll_range(window, name);
+        g_main_context_pop_thread_default(initial);
+        g_autoptr(GObject) first = g_object_ref(catalogue_picture(view, paths[0]));
+        g_assert_cmpstr(g_object_get_data(first, "geezer-image-uri"), ==, paths[0]);
+        g_autoptr(GCancellable) request = g_object_ref(g_object_get_data(first, "geezer-image-cancel"));
+        g_autoptr(GBytes) pixel = g_bytes_new_static("RGB", 3);
+        g_autoptr(GdkTexture) texture = gdk_memory_texture_new(1, 1, GDK_MEMORY_R8G8B8, pixel, 3);
+        gtk_picture_set_paintable(GTK_PICTURE(first), GDK_PAINTABLE(texture));
+
+        g_main_context_push_thread_default(current);
+        gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj));
+        browser_scroll_range(window, name);
+        GeezerEntry *end = &entries[G_N_ELEMENTS(entries) - 1];
+        GObject *last = catalogue_picture(view, end->path);
+        g_assert_cmpstr(g_object_get_data(last, "geezer-image-uri"), ==, end->art_uri);
+        g_assert_true(g_cancellable_is_cancelled(request));
+        g_assert_null(gtk_picture_get_paintable(GTK_PICTURE(first)));
+        gtk_adjustment_set_value(adj, 0);
+        browser_scroll_range(window, name);
+        while (g_main_context_iteration(initial, FALSE)) {}
+        GObject *back = catalogue_picture(view, paths[0]);
+        g_assert_cmpstr(g_object_get_data(back, "geezer-image-uri"), ==, paths[0]);
+
+        entries[0].art_uri = "fixture:replacement";
+        geezer_application_test_display_listing(app, &listing, path);
+        browser_scroll_range(window, name);
+        g_main_context_pop_thread_default(current);
+        GObject *replacement = catalogue_picture(view, paths[0]);
+        g_assert_cmpstr(g_object_get_data(replacement, "geezer-image-uri"), ==, entries[0].art_uri);
+        while (g_main_context_iteration(current, FALSE)) {}
+        g_assert_null(g_object_get_data(replacement, "geezer-image-uri"));
+        geezer_application_test_display_listing(app, NULL, NULL);
+    }
+}
+
+static void test_catalogue_artwork_viewport(void) { run_display_fixture(check_catalogue_artwork_viewport); }
+
 static void check_release_artwork_viewport(GeezerApplication *application, GtkWindow *window)
 {
     GeezerEntry releases[96];
@@ -16559,6 +16622,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/artist-panes/back-late-rows", test_artist_pane_back);
     g_test_add_func("/gui/player-backdrop", test_player_backdrop);
     g_test_add_func("/gui/detail-backdrop", test_detail_backdrop);
+    g_test_add_func("/gui/catalogue-artwork-viewport", test_catalogue_artwork_viewport);
     g_test_add_func("/gui/release-artwork-viewport", test_release_artwork_viewport);
     g_test_add_data_func("/gui/window-quit/open", GINT_TO_POINTER(FALSE), test_window_quit);
     g_test_add_data_func("/gui/window-quit/account", GINT_TO_POINTER(TRUE), test_window_quit);

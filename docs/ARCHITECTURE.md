@@ -375,9 +375,15 @@ retain ordinary browsing depth separately from Find’s read-ahead. Find text
 stays local; fetching missing pages can still require network access.
 
 Lists, grids and artist sections share one viewport check. GTK adjustment and map
-signals schedule a single after-paint callback. It fills a short page or advances
-within half a viewport of the bottom, after navigation and scroll restoration
-settle. Only the mapped page can advance. Window teardown disconnects the
+signals schedule a single after-paint callback. GTK can bind hundreds of items
+outside the visible list or grid. After layout, Geezer requests mapped covers
+first, then roughly one screen on either side in display order. More distant
+pictures release their requests and textures even while still bound. Small
+previews load directly; artist sections use their own card bounds.
+
+The same callback fills a short page or advances within half a viewport of the
+bottom, after navigation and scroll restoration settle. Only the mapped page
+can advance. Window teardown disconnects the
 signals and cancels pending work. The controller still owns ordinary continuation:
 local prefixes, album date enrichment or a remote read, up to 10,000 items.
 Failed continuations wait for Retry; edits that invalidate offsets require an

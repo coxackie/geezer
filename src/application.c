@@ -128,6 +128,7 @@ struct _GeezerApplication {
     ArtistCards releases, pane_cards;
     GeezerReleaseOrder rendered_release_order;
     GHashTable *release_images; /* Pictures requested by the last viewport update. */
+    GQueue cover_items; /* GtkListItems borrowed between factory bind and unbind. */
     gulong browser_after_paint;
     GtkLabel *release_status;
     GtkLabel *page_notice, *detail_title, *detail_subtitle, *detail_meta;
@@ -1315,8 +1316,13 @@ static void browser_row_bind(GeezerApplication *self, GtkWidget *box, GeezerRow 
         gtk_accessible_update_property(GTK_ACCESSIBLE(title_open), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
         g_free(label);
     }
-    if (!album && !viewport_card)
-        geezer_application_bind_image(self, g_object_get_data(G_OBJECT(box), "picture"), row->art_uri);
+    if (!album && !viewport_card && row->art_uri && *row->art_uri) {
+        GtkListItem *item = g_object_get_data(G_OBJECT(box), "list-item");
+        if (item) {
+            g_queue_push_tail(&self->cover_items, item);
+            queue_browser_viewport(self);
+        } else geezer_application_bind_image(self, g_object_get_data(G_OBJECT(box), "picture"), row->art_uri);
+    }
     card_actions_update(box);
     update_album_columns(self);
 }
@@ -1560,14 +1566,14 @@ static void factory_unbind(GtkSignalListItemFactory *factory, GtkListItem *item,
 
 static void browser_factory_unbind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
 {
-
+    GeezerApplication *self = data;
+    g_queue_remove(&self->cover_items, item);
     GtkWidget *box = gtk_list_item_get_child(item);
     GtkMenuButton *menu = g_object_get_data(G_OBJECT(box), "menu");
     clear_row_menu(menu);
     g_object_set_data(G_OBJECT(box), "browser-row", NULL);
     favourite_button_bind(data, g_object_get_data(G_OBJECT(box), "favourite"), NULL, NULL);
     geezer_caption_set(g_object_get_data(G_OBJECT(box), "subtitle"), NULL, NULL, NULL, NULL, FALSE, FALSE);
-    GeezerApplication *self = data;
     size_group_member(self->album_play_size, g_object_get_data(G_OBJECT(box), "play-slot"), FALSE);
     size_group_member(self->album_tail_size, g_object_get_data(G_OBJECT(box), "tail"), FALSE);
     GtkLabel *number = g_object_get_data(G_OBJECT(box), "track-number");
@@ -4866,6 +4872,37 @@ static void load_browser_page(GeezerApplication *self)
         geezer_controller_browse(self->controller, self->browser_path, TRUE);
 }
 
+static void set_browser_cover_needed(GeezerApplication *self, GtkListItem *item, gboolean needed)
+{
+    GtkWidget *picture = g_object_get_data(G_OBJECT(item), "picture");
+    /* A failed request keeps its token: don't retry it on every scroll frame. */
+    if (needed == (g_object_get_data(G_OBJECT(picture), "geezer-image-cancel") != NULL)) return;
+    GeezerRow *row = gtk_list_item_get_item(item);
+    geezer_application_bind_image(self, picture, needed ? row->art_uri : NULL);
+}
+
+static void update_browser_art(GeezerApplication *self)
+{
+    /* GTK binds well beyond the viewport. Request mapped covers first, then
+     * allow one screen of lookahead on either side in current display order. */
+    guint first = G_MAXUINT, last = 0, margin = 0;
+    for (GList *link = self->cover_items.head; link; link = link->next) {
+        GtkListItem *item = link->data;
+        if (!gtk_widget_get_mapped(gtk_list_item_get_child(item))) continue;
+        guint pos = gtk_list_item_get_position(item);
+        first = MIN(first, pos);
+        last = MAX(last, pos);
+        ++margin;
+        set_browser_cover_needed(self, item, TRUE);
+    }
+    for (GList *link = self->cover_items.head; link; link = link->next) {
+        GtkListItem *item = link->data;
+        guint pos = gtk_list_item_get_position(item);
+        if (pos < first || pos > last)
+            set_browser_cover_needed(self, item, pos + margin >= first && pos <= last + margin);
+    }
+}
+
 static void update_browser_viewport(GdkFrameClock *clock, GeezerApplication *self)
 {
     g_clear_signal_handler(&self->browser_after_paint, clock);
@@ -4874,6 +4911,7 @@ static void update_browser_viewport(GdkFrameClock *clock, GeezerApplication *sel
     if (!adj || !gtk_widget_get_mapped(view)) return;
     gboolean artist = view == GTK_WIDGET(self->artist_scroll);
     if (artist) update_release_art(self);
+    else update_browser_art(self);
     if (!page_controls_idle(self) || self->reveal_serial || self->scroll_state) return;
 
     /* Fill a short page; otherwise wait for scrolling into the last half-viewport. */
@@ -4910,8 +4948,9 @@ static void queue_browser_viewport(GeezerApplication *self)
 {
     GtkWidget *stack = GTK_WIDGET(self->content_stack);
     if (self->browser_after_paint || !self->artist_scroll || !gtk_widget_get_mapped(stack)) return;
-    if (!self->release_groups && (self->find_limit ? self->find_limit >= self->find_matches :
-        !self->browse_prefix && !visible_listing(self)->has_more)) return;
+    if (g_queue_is_empty(&self->cover_items) && !self->release_groups &&
+        (self->find_limit ? self->find_limit >= self->find_matches :
+         !self->browse_prefix && !visible_listing(self)->has_more)) return;
     GdkFrameClock *clock = gtk_widget_get_frame_clock(stack);
     self->browser_after_paint = g_signal_connect(clock, "after-paint", G_CALLBACK(update_browser_viewport), self);
     gdk_frame_clock_request_phase(clock, GDK_FRAME_CLOCK_PHASE_AFTER_PAINT);
@@ -7196,6 +7235,7 @@ static void detach_window(GeezerApplication *self, GtkWindow *window)
         g_signal_handlers_disconnect_by_data(gtk_scrolled_window_get_hadjustment(self->artist_scroll), self);
         self->artist_scroll = NULL;
     }
+    g_queue_clear(&self->cover_items);
     release_queue_projection(self);
     if (self->lyrics_pane) {
         geezer_lyrics_pane_reset(self->lyrics_pane);
