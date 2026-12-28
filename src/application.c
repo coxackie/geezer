@@ -6705,7 +6705,9 @@ static void render_listing(GeezerApplication *self, const GeezerListing *listing
      * briefly creates cards or artwork requests for the wrong listing. */
     detach_inactive_browser_views(self, view);
     refresh_playback_marker(self, TRUE);
-    if (library_size(listing) && !self->pending_state && *find_query(self))
+    /* Only refresh an existing filter here. A query typed during navigation
+     * must capture the destination's selection and scroll after restore_page_view(). */
+    if (self->find_hidden && library_size(listing) && !self->pending_state && *find_query(self))
         local_find_set_query(self, MAX(self->find_limit, LIBRARY_BATCH));
     else rebuild_catalogue_rows(self, listing);
 

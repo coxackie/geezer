@@ -8088,6 +8088,54 @@ static GtkAdjustment *browser_scroll_range(GtkWindow *window, const gchar *name)
     return adj;
 }
 
+static void check_find_pending_page(GeezerApplication *app, GtkWindow *window)
+{
+    CatalogueActions actions = {0};
+    geezer_application_test_set_action_sink(app, catalogue_action, &actions);
+    GeezerEntry tracks[100];
+    gchar paths[G_N_ELEMENTS(tracks)][24];
+    for (guint i = 0; i < G_N_ELEMENTS(tracks); ++i) {
+        g_snprintf(paths[i], sizeof paths[i], "/track/%u", i + 1);
+        tracks[i] = (GeezerEntry){.kind=GEEZER_ENTITY_TRACK, .path=paths[i], .play_path=paths[i],
+            .title=i % 50 == 2 ? "Needle" : "Track"};
+    }
+    GeezerListing saved = {.entries=tracks, .length=50, .playable=TRUE, .offset_pages=TRUE};
+    GeezerListing playlist = {.entries=tracks + 50, .length=50, .playable=TRUE, .offset_pages=TRUE};
+    geezer_application_test_navigate(app, "/loved");
+    geezer_application_test_display_listing(app, &saved, "/loved");
+    GtkAdjustment *adj = browser_scroll_range(window, "browser-list");
+    GtkSingleSelection *selection = GTK_SINGLE_SELECTION(assert_browser_models(window, "list"));
+    gtk_single_selection_set_selected(selection, 17);
+    gtk_adjustment_set_value(adj, 600);
+    g_assert_cmpfloat(gtk_adjustment_get_value(adj), ==, 600);
+
+    /* Type before delivery, both on a new visit and on Back to a saved selection. */
+    for (guint back = 0; back < 2; ++back) {
+        if (back) g_action_group_activate_action(G_ACTION_GROUP(app), "back", NULL);
+        else geezer_application_test_navigate(app, "/playlist/12");
+        GtkEditable *find = open_local_find(window);
+        gtk_editable_set_text(find, "Needle");
+        GtkLabel *status = GTK_LABEL(find_named(GTK_WIDGET(window), "local-find-count"));
+        g_assert_cmpstr(gtk_label_get_text(status), ==, "Waiting for this page…");
+        geezer_application_test_display_listing(app, back ? &saved : &playlist, back ? "/loved" : "/playlist/12");
+        wait_find_rows(window, 1);
+        GeezerPageState *state = geezer_application_test_page_state(app);
+        g_assert_cmpstr(state->selected_path, ==, back ? paths[17] : NULL);
+        g_assert_cmpfloat(state->scroll, ==, back ? 600 : 0);
+        geezer_page_state_free(state);
+        g_signal_emit_by_name(find, "stop-search");
+        adj = browser_scroll_range(window, "browser-list");
+        g_assert_cmpuint(gtk_single_selection_get_selected(selection), ==, back ? 17 : GTK_INVALID_LIST_POSITION);
+        g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(adj), back ? 600 : 0, 1.0);
+    }
+    geezer_application_test_display_listing(app, NULL, NULL);
+    geezer_application_test_set_action_sink(app, NULL, NULL);
+    g_clear_pointer(&actions.target, g_variant_unref);
+    g_free(actions.name);
+}
+
+static void test_find_pending_page(void) { run_display_fixture(check_find_pending_page); }
+
 static void scroll_grid_batch(GtkWindow *window, guint expected)
 {
     GtkAdjustment *adj = browser_scroll_range(window, "browser-grid");
@@ -16561,6 +16609,7 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/local-find/directories", test_find_directories);
     g_test_add_func("/gui/local-find/saved-retry", test_find_saved_retry);
     g_test_add_func("/gui/local-find/buffer-selection", test_find_buffer_selection);
+    g_test_add_func("/gui/local-find/pending-page", test_find_pending_page);
     g_test_add_func("/gui/local-find/album", test_local_find_album);
     g_test_add_func("/gui/local-find/album-snapshot", test_find_album_snapshot);
     g_test_add_func("/gui/local-find/top-snapshot", test_find_top_snapshot);
