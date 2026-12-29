@@ -78,8 +78,6 @@ the service, listening and session suites before dropping the lock.
 
 ## Deferred ideas
 
-- **Save Queue as Playlist:** decide how to handle duplicates, filtered tracks,
-  visibility, confirmation and partial writes. Queue edits alone must never change Deezer.
 - **Accounts and desktop:** shared-login profiles need testable identity, permissions
   and recovery. Revisit background controls only for a concrete gap in MPRIS.
 - **Library and Home:** consider pins, remembering views, playlist editing and

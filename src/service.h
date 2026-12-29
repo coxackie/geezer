@@ -10,6 +10,8 @@ typedef struct _GeezerService GeezerService;
 /* Application snapshot bound, not a claimed maximum of Deezer's endpoint. */
 #define GEEZER_RECENTS_MAX_ITEMS 100u
 #define GEEZER_HOME_MAX_ITEMS 8u
+/* Raw profile rows or songs in one playlist edit or verification page. */
+#define GEEZER_PLAYLIST_EDIT_LIMIT 1000u
 
 /* One observed playback session. Borrowed inputs remain valid for the call.
  * listened_seconds is actual audio time, rounded down, not a seek position.
@@ -130,6 +132,8 @@ gboolean geezer_service_manage_playlist(GeezerService *service, const gchar *acc
 typedef enum GeezerPlaylistVisibility {
     GEEZER_PLAYLIST_PUBLIC = 0, GEEZER_PLAYLIST_PRIVATE = 1, GEEZER_PLAYLIST_COLLABORATIVE = 2
 } GeezerPlaylistVisibility;
+/* Canonical positive decimal track ID safe for numeric tuples (<= 2^53-1). */
+gboolean geezer_service_playlist_track_id_valid(const gchar *id);
 /* Single create attempt after a fresh account match. NULL description means empty;
  * NULL track_path means no seed, otherwise require canonical /track/<id> (<= 2^53-1).
  * The caller owns the returned decimal playlist ID (g_free). It confirms creation,
@@ -137,6 +141,15 @@ typedef enum GeezerPlaylistVisibility {
 gchar *geezer_service_create_playlist(GeezerService *service, const char *expected_user_id,
                                       const char *title, const char *description, GeezerPlaylistVisibility visibility,
                                       const char *track_path, GError **error);
+/* Borrow 1..GEEZER_PLAYLIST_EDIT_LIMIT distinct track ID strings in first-occurrence
+ * order. One create attempt, then at most one readback. Optional dispatched is
+ * atomic and covers only the write. A returned ID (g_free) confirms creation;
+ * verified (required, distinct) is TRUE only for an exact snapshot. Unconfirmed
+ * contents are not an error or a reason to repeat the write. */
+gchar *geezer_service_create_queue_playlist(GeezerService *service, const char *expected_user_id,
+                                            const char *title, const char *description, GeezerPlaylistVisibility visibility,
+                                            const GPtrArray *track_ids, gint *dispatched, gboolean *verified,
+                                            GError **error);
 /* One explicit /track/ID read. Free both plain-text outputs with g_free;
  * title is optional and empty text means no credits were supplied. */
 gboolean geezer_service_track_credits(GeezerService *service, const gchar *path, gchar **title,

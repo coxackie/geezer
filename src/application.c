@@ -79,6 +79,8 @@ typedef struct {
     GByteArray *hits; /* One byte per provider position for the current query. */
 } CatalogueIndex;
 
+typedef enum { PLAYLIST_IDLE, PLAYLIST_WRITING, PLAYLIST_SAVING_QUEUE } PlaylistWriteState;
+
 struct _GeezerApplication {
     AdwApplication parent_instance;
     /* Session objects are owned. Widget fields are borrowed from the window
@@ -92,7 +94,8 @@ struct _GeezerApplication {
     gboolean connecting;
     GtkWidget *playlist_popup; /* Only the disclosed track menu receives destinations. */
     guint playlist_close_idle;
-    gboolean playlist_write_pending, playlist_status_failed;
+    PlaylistWriteState playlist_write_pending;
+    gboolean playlist_status_failed;
     guint64 playlist_lookup_revision; /* At most one automatic membership read per search snapshot. */
     GtkWidget *playlist_filters;
     AdwAlertDialog *create_playlist_dialog, *credits_dialog; /* Weak; retired on any account reset. */
@@ -2115,13 +2118,14 @@ static void playlist_menu_closed(GtkWidget *popup, GeezerApplication *self)
 
 /* Disable every management entry point while the shared playlist writer is busy.
  * The active account owns the write even when its window is closed. */
-static gboolean set_playlist_writing(GeezerApplication *self, gboolean busy)
+static PlaylistWriteState set_playlist_writing(GeezerApplication *self, PlaylistWriteState busy)
 {
-    gboolean observed = self->playlist_write_pending;
+    PlaylistWriteState observed = self->playlist_write_pending;
     self->playlist_write_pending = busy;
     GAction *manage = g_action_map_lookup_action(G_ACTION_MAP(self), "playlist-manage");
     if (manage) g_simple_action_set_enabled(G_SIMPLE_ACTION(manage), !busy);
     if (self->playlist_popup) g_simple_action_set_enabled(g_object_get_data(G_OBJECT(self->playlist_popup), "create"), !busy);
+    refresh_queue_actions(self);
     update_page_controls(self);
     return observed;
 }
@@ -2143,17 +2147,32 @@ static void create_playlist_response(AdwAlertDialog *dialog, const gchar *respon
     const gchar *description = gtk_editable_get_text(g_object_get_data(G_OBJECT(dialog), "description"));
     GeezerPlaylistVisibility visibility = adw_combo_row_get_selected(g_object_get_data(G_OBJECT(dialog), "visibility"));
     const gchar *track = g_object_get_data(G_OBJECT(dialog), "track");
-    if (geezer_controller_create_playlist(self->controller, title, description, visibility, track))
-        set_playlist_writing(self, TRUE);
+    const GeezerQueuePlaylist *queue = g_object_get_data(G_OBJECT(dialog), "queue");
+    gboolean started = queue ? geezer_controller_save_queue_playlist(self->controller, queue, title, description, visibility) :
+        geezer_controller_create_playlist(self->controller, title, description, visibility, track);
+    if (started) set_playlist_writing(self, queue ? PLAYLIST_SAVING_QUEUE : PLAYLIST_WRITING);
     else playlist_notice(self, "Could not start playlist creation. Check your account and try again when the current request finishes.");
 }
 
-static void show_create_playlist(GeezerApplication *self, const gchar *track)
+static void show_create_playlist(GeezerApplication *self, const gchar *track, gboolean from_queue)
 {
     if (!self->window || self->quit_pending || self->shutting_down || !geezer_controller_authenticated(self->controller) ||
         adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window))) return;
     if (self->playlist_write_pending) { playlist_notice(self, "A playlist change is already in progress."); return; }
-    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new("Create playlist", NULL));
+    g_autoptr(GeezerQueuePlaylist) queue = NULL;
+    g_autofree gchar *summary = NULL;
+    if (from_queue) {
+        guint count, repeats;
+        g_autoptr(GError) error = NULL;
+        queue = geezer_controller_queue_playlist(self->controller, &count, &repeats, &error);
+        if (!queue) { playlist_notice(self, error->message); return; }
+        if (!self->window || self->quit_pending || self->shutting_down) return;
+        const gchar *unit = count == 1 ? "track" : "tracks";
+        summary = repeats ? g_strdup_printf("%u %s · %u %s will be skipped.", count, unit, repeats, repeats == 1 ? "repeat" : "repeats") :
+            g_strdup_printf("%u %s", count, unit);
+    }
+    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new(from_queue ? "Save Queue as Playlist" : "Create playlist", summary));
+    if (queue) g_object_set_data_full(G_OBJECT(dialog), "queue", g_steal_pointer(&queue), (GDestroyNotify)geezer_queue_playlist_free);
     GtkWidget *group = adw_preferences_group_new();
     GtkWidget *name = g_object_new(ADW_TYPE_ENTRY_ROW, "title", "Name", NULL);
     GtkWidget *description = g_object_new(ADW_TYPE_ENTRY_ROW, "title", "Description (optional)", NULL);
@@ -2161,7 +2180,7 @@ static void show_create_playlist(GeezerApplication *self, const gchar *track)
                              [GEEZER_PLAYLIST_COLLABORATIVE] = "Public collaborative", NULL};
     g_autoptr(GtkStringList) choices = gtk_string_list_new(labels);
     GtkWidget *visibility = g_object_new(ADW_TYPE_COMBO_ROW, "title", "Visibility", "model", choices, NULL);
-    adw_combo_row_set_selected(ADW_COMBO_ROW(visibility), GEEZER_PLAYLIST_PUBLIC);
+    adw_combo_row_set_selected(ADW_COMBO_ROW(visibility), from_queue ? GEEZER_PLAYLIST_PRIVATE : GEEZER_PLAYLIST_PUBLIC);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), name);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), description);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), visibility);
@@ -2182,12 +2201,12 @@ static void show_create_playlist(GeezerApplication *self, const gchar *track)
 }
 
 static void action_playlist_create(GSimpleAction *action G_GNUC_UNUSED, GVariant *parameter G_GNUC_UNUSED, gpointer data)
-{ show_create_playlist(data, NULL); }
+{ show_create_playlist(data, NULL, FALSE); }
 
 static void edit_playlist(GeezerApplication *self, const gchar *playlist, const gchar *track, gboolean add)
 {
     if (geezer_controller_edit_playlist_track(self->controller, playlist, track, add))
-        set_playlist_writing(self, TRUE);
+        set_playlist_writing(self, PLAYLIST_WRITING);
     else playlist_notice(self, "Could not start the edit. Check your account and try again when the current request finishes.");
 }
 
@@ -2261,7 +2280,7 @@ static void playlist_action(GSimpleAction *action, GVariant *value, gpointer pop
     if (!value || g_variant_is_of_type(value, G_VARIANT_TYPE_STRING)) {
         if (self->playlist_popup != popup) return;
         if (value) edit_playlist(self, g_variant_get_string(value, NULL), track, TRUE);
-        else show_create_playlist(self, track);
+        else show_create_playlist(self, track, FALSE);
         clear_playlist_menu(self);
         return;
     }
@@ -2341,13 +2360,13 @@ static void action_playlist_remove(GSimpleAction *action G_GNUC_UNUSED, GVariant
 
 static void playlist_error(GeezerController *controller, const gchar *message, GeezerApplication *self)
 {
-    if (set_playlist_writing(self, FALSE)) playlist_notice(self, message);
+    if (set_playlist_writing(self, PLAYLIST_IDLE)) playlist_notice(self, message);
     if (geezer_controller_listing(controller)->edited) local_find_update(self);
 }
 
 static void playlist_edited(GeezerController *controller, const gchar *playlist, gboolean add, GeezerApplication *self)
 {
-    if (!set_playlist_writing(self, FALSE)) return;
+    if (!set_playlist_writing(self, PLAYLIST_IDLE)) return;
     playlist_notice(self, add ? "Track added to playlist." : "Track removed from playlist.");
     local_find_update(self);
     if (!g_strcmp0(playlist, self->browser_path) && !g_strcmp0(playlist, geezer_controller_path(controller)))
@@ -2377,7 +2396,7 @@ static void manage_target(GeezerApplication *self, GVariant *target, gboolean co
         g_object_set_data_full(G_OBJECT(dialog), "target", g_variant_ref(target), (GDestroyNotify)g_variant_unref);
         g_signal_connect_object(dialog, "response::delete", G_CALLBACK(confirm_playlist_delete), self, 0);
         adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(self->window));
-    } else if (geezer_controller_manage_playlist(self->controller, path, action)) set_playlist_writing(self, TRUE);
+    } else if (geezer_controller_manage_playlist(self->controller, path, action)) set_playlist_writing(self, PLAYLIST_WRITING);
     else playlist_notice(self, "Could not start the playlist change. Check its current status and try again.");
 }
 
@@ -2392,8 +2411,10 @@ static void action_playlist_manage(GSimpleAction *action G_GNUC_UNUSED, GVariant
 
 static void playlist_managed(GeezerController *controller, const gchar *path, gint action, GeezerApplication *self)
 {
-    if (!set_playlist_writing(self, FALSE)) return;
-    playlist_notice(self, action == GEEZER_PLAYLIST_CREATE ? "Playlist created on Deezer." :
+    PlaylistWriteState pending = set_playlist_writing(self, PLAYLIST_IDLE);
+    if (!pending) return;
+    playlist_notice(self, pending == PLAYLIST_SAVING_QUEUE ? "Playlist created and tracks verified." :
+                    action == GEEZER_PLAYLIST_CREATE ? "Playlist created on Deezer." :
                     action == GEEZER_PLAYLIST_DELETE ? "Playlist deleted." :
                     action == GEEZER_PLAYLIST_FOLLOW ? "Playlist added to your library." : "Playlist removed from your library.");
     if (action == GEEZER_PLAYLIST_DELETE && !self->pending_state && !g_strcmp0(path, self->browser_path) &&
@@ -3124,6 +3145,7 @@ static void action_queue_edit(GSimpleAction *action, GVariant *parameter, gpoint
     const gchar *name = g_action_get_name(G_ACTION(action));
     if (!strcmp(name, "undo")) { geezer_controller_undo(self->controller); return; }
     if (dispatched_for_test(self, name, parameter)) return;
+    if (!strcmp(name, "queue-save")) { show_create_playlist(self, NULL, TRUE); return; }
     if (!strcmp(name, "queue-clear")) { geezer_controller_clear_upcoming(self->controller); return; }
     if (!strcmp(name, "queue-move")) {
         guint64 serial, before;
@@ -3165,6 +3187,9 @@ static void refresh_queue_actions(GeezerApplication *self)
     gboolean undo = geezer_controller_can_undo(self->controller);
     GAction *action = g_action_map_lookup_action(G_ACTION_MAP(self), "undo");
     if (action) g_simple_action_set_enabled(G_SIMPLE_ACTION(action), undo);
+    action = g_action_map_lookup_action(G_ACTION_MAP(self), "queue-save");
+    if (action) g_simple_action_set_enabled(G_SIMPLE_ACTION(action), !self->queue_filtered && !self->playlist_write_pending &&
+        geezer_controller_authenticated(self->controller) && geezer_controller_queue(self->controller)->len);
     action = g_action_map_lookup_action(G_ACTION_MAP(self), "queue-clear");
     if (action) g_simple_action_set_enabled(G_SIMPLE_ACTION(action),
         !self->queue_filtered && geezer_controller_can_clear_upcoming(self->controller));
@@ -3594,6 +3619,7 @@ static void build_queue(GeezerApplication *self, GtkBox *pane)
     gtk_accessible_update_property(GTK_ACCESSIBLE(actions), GTK_ACCESSIBLE_PROPERTY_LABEL, "Queue actions", -1);
     GMenu *menu = g_menu_new();
     g_menu_append(menu, "Undo", "app.undo");
+    g_menu_append(menu, "Save Queue as Playlist…", "app.queue-save");
     g_menu_append(menu, "Clear Up Next", "app.queue-clear");
     gtk_menu_button_set_menu_model(actions, G_MENU_MODEL(menu));
     g_object_unref(menu);
@@ -7064,7 +7090,7 @@ static void account_changed(GeezerController *controller, GeezerApplication *sel
         adw_dialog_force_close(dialog);
     }
     clear_playlist_menu(self);
-    set_playlist_writing(self, FALSE);
+    set_playlist_writing(self, PLAYLIST_IDLE);
     gboolean reset = g_set_str(&self->listener, geezer_controller_account_id(controller)) || !connected;
     if (reset) {
         ++self->listener_generation;
@@ -7909,6 +7935,7 @@ static void application_startup(GApplication *application)
         {.name="queue-end", .parameter_type="t", .activate=action_queue_edit},
         {.name="queue-remove", .parameter_type="t", .activate=action_queue_edit},
         {.name="queue-move", .parameter_type="(tt)", .activate=action_queue_edit},
+        {.name="queue-save", .activate=action_queue_edit},
         {.name="queue-clear", .activate=action_queue_edit},
         {.name="undo", .activate=action_queue_edit},
         {.name="browse", .parameter_type="s", .activate=action_catalogue},

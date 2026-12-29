@@ -144,6 +144,16 @@ gboolean geezer_controller_manage_playlist(GeezerController *self, const gchar *
 gboolean geezer_controller_create_playlist(GeezerController *self, const gchar *title, const gchar *description,
                                           GeezerPlaylistVisibility visibility, const gchar *track_path);
 
+/* Freeze current and upcoming source IDs for this login. The caller owns the
+ * snapshot; saving borrows it and shares its immutable IDs with the writer.
+ * Only verified contents produce playlist-managed; check playlist-error otherwise. */
+typedef struct _GeezerQueuePlaylist GeezerQueuePlaylist;
+GeezerQueuePlaylist *geezer_controller_queue_playlist(GeezerController *self, guint *count, guint *repeats, GError **error);
+void geezer_queue_playlist_free(GeezerQueuePlaylist *snapshot);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GeezerQueuePlaylist, geezer_queue_playlist_free)
+gboolean geezer_controller_save_queue_playlist(GeezerController *self, const GeezerQueuePlaylist *snapshot,
+                                               const gchar *title, const gchar *description, GeezerPlaylistVisibility visibility);
+
 /* Per-account, in-memory membership for exact /track/id, /album/id and
  * /artist/id paths. Unsupported/local paths, initial loading and uncertain
  * failed writes return UNKNOWN, never a falsely unsaved state. Queries do

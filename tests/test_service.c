@@ -5638,8 +5638,9 @@ typedef struct {
     Fixture common;
     const char *profile, *profile_user, *header, *songs, *ack, *user_data, *expected_pid;
     const char *manage_method, *manage_body;
-    guint profiles, headers, adds, removes, manages;
-    gboolean browsing, remove, lose_ack;
+    guint profiles, headers, adds, removes, manages, readback_limit;
+    gint *dispatched;
+    gboolean browsing, remove, lose_ack, lose_page;
     GCancellable *cancel_profile, *cancel_header, *cancel_write;
 } EditFixture;
 
@@ -5647,6 +5648,9 @@ static int edit_transport(void *data, const char *url, const char *json, const c
                           unsigned char **out, size_t *length, char *error, size_t error_size)
 {
     EditFixture *f = data;
+    if (f->dispatched)
+        g_assert_cmpint(g_atomic_int_get(f->dispatched), ==,
+                        strstr(url, "method=playlist.create&") || strstr(url, "method=deezer.pagePlaylist&"));
     g_autofree gchar *page = NULL;
     const char *reply = NULL;
     if (strstr(url, "method=deezer.getUserData&") && f->user_data) {
@@ -5668,8 +5672,14 @@ static int edit_transport(void *data, const char *url, const char *json, const c
                         ==, f->expected_pid ? f->expected_pid : "81");
         g_assert_true(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body, "header")));
         g_assert_cmpfloat(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(body, "start")), ==, 0);
-        g_assert_cmpfloat(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(body, "nb")), ==, f->remove ? 1000 : 1);
+        guint limit = f->readback_limit ? f->readback_limit : f->remove ? 1000 : 1;
+        g_assert_cmpfloat(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(body, "nb")), ==, limit);
         cJSON_Delete(body);
+        if (f->readback_limit) g_assert_cmpuint(f->headers, ==, f->manages);
+        if (f->lose_page) {
+            g_strlcpy(error, "private-CANARY", error_size);
+            return -1;
+        }
         reply = page = g_strdup_printf("{\"results\":{\"DATA\":%s,\"SONGS\":%s}}",
             f->header ? f->header : EDIT_HEADER, f->songs ? f->songs : EDIT_SONGS);
         if (f->cancel_header) g_cancellable_cancel(f->cancel_header);
@@ -6500,6 +6510,227 @@ static void test_create_playlist_uncertain(void)
     }
 }
 
+#define QUEUE_A "{\"SNG_ID\":9007199254740991,\"id\":\"9007199254740991\",\"__TYPE__\":\"song\"}"
+#define QUEUE_B "{\"SNG_ID\":\"22\",\"AVAILABLE\":false}"
+#define QUEUE_C "{\"SNG_ID\":33}"
+#define QUEUE_ROWS "[" QUEUE_A "," QUEUE_B "," QUEUE_C "]"
+#define QUEUE_SONGS "{\"total\":3,\"data\":" QUEUE_ROWS "}"
+
+static const EditFixture queue_create = {
+    .manage_method = "playlist.create", .ack = "{\"error\":[],\"results\":\"81\"}", .readback_limit = 4,
+    .manage_body = "{\"title\":\"Road trip\",\"description\":\"A \\\"mix\\\"\","
+                   "\"songs\":[[9007199254740991,0],[22,0],[33,0]],\"status\":1}",
+    .songs = QUEUE_SONGS
+};
+
+static GPtrArray *queue_playlist_ids(void)
+{
+    GPtrArray *ids = g_ptr_array_new();
+    g_ptr_array_add(ids, "9007199254740991");
+    g_ptr_array_add(ids, "22");
+    g_ptr_array_add(ids, "33");
+    return ids;
+}
+
+static gchar *create_queue_playlist(GeezerService *s, const GPtrArray *ids, gint *dispatched,
+                                    gboolean *verified, GError **error)
+{
+    return geezer_service_create_queue_playlist(s, "42", "Road trip", "A \"mix\"", GEEZER_PLAYLIST_PRIVATE,
+                                                 ids, dispatched, verified, error);
+}
+
+static void assert_invalid_playlist_queue(GeezerService *s, const GPtrArray *ids)
+{
+    g_autoptr(GError) error = NULL;
+    gint dispatched = TRUE;
+    gboolean verified = TRUE;
+    g_assert_null(create_queue_playlist(s, ids, &dispatched, &verified, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+    g_assert_false(g_atomic_int_get(&dispatched));
+    g_assert_false(verified);
+}
+
+static void test_queue_playlist_preflight(void)
+{
+    EditFixture f = {0};
+    GeezerService *s = edit_service(&f, NULL);
+    g_autoptr(GPtrArray) ids = g_ptr_array_new();
+    assert_invalid_playlist_queue(s, NULL);
+    assert_invalid_playlist_queue(s, ids);
+    g_assert_true(geezer_service_playlist_track_id_valid("1"));
+    g_assert_true(geezer_service_playlist_track_id_valid("9007199254740991"));
+    g_ptr_array_add(ids, "1");
+    const char *bad[] = {NULL, "", "0", "01", "-1", "+1", "1.0", "1e2", " 1", "1 ", "/track/1", "1,2",
+                         "9007199254740992", "123456789012345678901234567890123"};
+    for (guint i = 0; i < G_N_ELEMENTS(bad); ++i) {
+        g_assert_false(geezer_service_playlist_track_id_valid(bad[i]));
+        g_ptr_array_add(ids, (gpointer)bad[i]);
+        assert_invalid_playlist_queue(s, ids);
+        g_ptr_array_set_size(ids, 1);
+    }
+    g_autofree char *duplicate = g_strdup("1");
+    g_ptr_array_add(ids, "2");
+    g_ptr_array_add(ids, duplicate);
+    assert_invalid_playlist_queue(s, ids);
+    g_assert_cmpuint(f.common.calls + f.manages + f.headers + f.profiles + f.adds + f.removes, ==, 0);
+    geezer_service_free(s);
+}
+
+static void test_queue_playlist_readback(void)
+{
+    const struct { const char *header, *songs; gboolean verified; } cases[] = {
+        {EDIT_HEADER, QUEUE_SONGS, TRUE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"STATUS\":\"1\",\"DESCRIPTION\":\"A \\\"mix\\\"\",\"NB_SONGS\":3}",
+         "{\"total\":\"3\",\"count\":3,\"start\":0,\"next\":null,\"has_more\":false,"
+         "\"filtered_count\":0,\"data\":" QUEUE_ROWS "}", TRUE},
+        {FOREIGN_HEADER, QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":82," EDIT_OWNER "}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81,\"TYPE\":5,\"PARENT_USER_ID\":42}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"OWNER_ID\":43}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"STATUS\":0}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"STATUS\":1.00000000000000001}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"TITLE\":\"Other\"}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"DESCRIPTION\":\"Other\"}", QUEUE_SONGS, FALSE},
+        {"{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"NB_TRAK\":2}", QUEUE_SONGS, FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_C "," QUEUE_B "]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B "," QUEUE_A "]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B ",{}]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B ",{\"SNG_ID\":33,\"SNG_ID\":33}]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B ",{\"SNG_ID\":33,\"id\":34}]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B ",{\"SNG_ID\":33,\"__TYPE__\":\"episode\"}]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B ",{\"SNG_ID\":33.0000000000000001}]}", FALSE},
+        {NULL, "{\"total\":3,\"data\":[" QUEUE_A "," QUEUE_B ",{\"SNG_ID\":\"33\\u0000x\"}]}", FALSE},
+        {NULL, "{\"total\":2,\"data\":[" QUEUE_A "," QUEUE_B "]}", FALSE},
+        {NULL, "{\"total\":4,\"data\":[" QUEUE_A "," QUEUE_B "," QUEUE_C ",{}]}", FALSE},
+        {NULL, "{\"total\":0,\"data\":[]}", FALSE},
+        {NULL, "{\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "{\"total\":4,\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "{\"total\":3,\"count\":2,\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "{\"total\":3,\"filtered_count\":1,\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "{\"total\":3,\"has_more\":true,\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "{\"total\":3,\"next\":3,\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "{\"total\":3,\"start\":1,\"data\":" QUEUE_ROWS "}", FALSE},
+        {NULL, "not JSON", FALSE}, {NULL, NULL, FALSE}
+    };
+    g_autoptr(GPtrArray) ids = queue_playlist_ids();
+    EditFixture f = queue_create;
+    gint dispatched = FALSE;
+    f.dispatched = &dispatched;
+    GeezerService *s = edit_service(&f, NULL);
+    for (guint i = 0; i < G_N_ELEMENTS(cases); ++i) {
+        g_test_message("Readback case %u", i);
+        f.header = cases[i].header;
+        f.songs = cases[i].songs;
+        f.lose_page = !f.songs;
+        g_autoptr(GError) error = NULL;
+        gboolean verified = !cases[i].verified;
+        g_autofree char *id = create_queue_playlist(s, ids, &dispatched, &verified, &error);
+        g_assert_no_error(error);
+        g_assert_cmpstr(id, ==, "81");
+        g_assert_true(g_atomic_int_get(&dispatched));
+        g_assert_cmpint(verified, ==, cases[i].verified);
+        g_assert_cmpuint(f.common.authentications, ==, i + 1);
+        g_assert_cmpuint(f.manages, ==, i + 1);
+        g_assert_cmpuint(f.headers, ==, i + 1);
+        g_assert_cmpuint(f.profiles + f.adds + f.removes, ==, 0);
+    }
+    geezer_service_free(s);
+}
+
+static void test_queue_playlist_uncertain(void)
+{
+    const char *acks[] = {NULL, "not JSON", "{\"results\":81}", "{\"error\":[],\"results\":55}",
+        "{\"error\":[],\"results\":81,\"results\":82}", "{\"error\":[],\"results\":{\"PLAYLIST_ID\":81}}",
+        "{\"error\":{\"message\":\"private-CANARY\"},\"results\":81}"};
+    g_autoptr(GPtrArray) ids = queue_playlist_ids();
+    EditFixture f = queue_create;
+    gint dispatched = FALSE;
+    f.dispatched = &dispatched;
+    GeezerService *s = edit_service(&f, NULL);
+    for (guint i = 0; i < G_N_ELEMENTS(acks); ++i) {
+        f.ack = acks[i];
+        f.lose_ack = !f.ack;
+        g_autoptr(GError) error = NULL;
+        gboolean verified = TRUE;
+        g_assert_null(create_queue_playlist(s, ids, &dispatched, &verified, &error));
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+        g_assert_null(strstr(error->message, "private-CANARY"));
+        g_assert_true(g_atomic_int_get(&dispatched));
+        g_assert_false(verified);
+        g_assert_cmpuint(f.manages, ==, i + 1);
+    }
+    f.user_data = "{\"results\":{\"USER\":{\"USER_ID\":43,\"LOVEDTRACKS_ID\":55}}}";
+    g_autoptr(GError) error = NULL;
+    gboolean verified = TRUE;
+    g_assert_null(create_queue_playlist(s, ids, &dispatched, &verified, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+    g_assert_false(g_atomic_int_get(&dispatched));
+    g_assert_false(verified);
+    g_assert_cmpuint(f.common.authentications, ==, G_N_ELEMENTS(acks) + 1);
+    g_assert_cmpuint(f.manages, ==, G_N_ELEMENTS(acks));
+    g_assert_cmpuint(f.headers + f.profiles + f.adds + f.removes, ==, 0);
+    geezer_service_free(s);
+}
+
+static void test_queue_playlist_cancellation(void)
+{
+    g_autoptr(GPtrArray) ids = queue_playlist_ids();
+    for (guint step = 0; step < 3; ++step) {
+        g_autoptr(GCancellable) cancel = g_cancellable_new();
+        EditFixture f = queue_create;
+        if (!step) f.common.cancel_user_data = cancel;
+        else if (step == 1) f.cancel_write = cancel;
+        else f.cancel_header = cancel;
+        GeezerService *s = edit_service(&f, cancel);
+        g_autoptr(GError) error = NULL;
+        gint dispatched = FALSE;
+        gboolean verified = TRUE;
+        g_autofree char *id = create_queue_playlist(s, ids, &dispatched, &verified, &error);
+        if (!step) {
+            g_assert_null(id);
+            g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+        } else {
+            g_assert_no_error(error);
+            g_assert_cmpstr(id, ==, "81");
+        }
+        g_assert_false(verified);
+        g_assert_cmpint(g_atomic_int_get(&dispatched), ==, step != 0);
+        g_assert_cmpuint(f.manages, ==, step != 0);
+        g_assert_cmpuint(f.headers, ==, step == 2);
+        g_assert_false(geezer_service_rebind(s, token, NULL, "42", NULL));
+        geezer_service_free(s);
+    }
+}
+
+static void test_queue_playlist_limit(void)
+{
+    g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GString) body = g_string_new("{\"title\":\"Road trip\",\"description\":\"\",\"songs\":[");
+    g_autoptr(GString) songs = g_string_new("{\"total\":1000,\"data\":[");
+    for (guint i = 1; i <= 1000; ++i) {
+        g_ptr_array_add(ids, g_strdup_printf("%u", i));
+        g_string_append_printf(body, "%s[%u,0]", i == 1 ? "" : ",", i);
+        g_string_append_printf(songs, "%s{\"SNG_ID\":%u}", i == 1 ? "" : ",", i);
+    }
+    EditFixture f = {.manage_method = "playlist.create", .manage_body = g_string_append(body, "],\"status\":2}")->str,
+        .header = "{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"DESCRIPTION\":null}",
+        .ack = "{\"error\":{},\"results\":81}", .readback_limit = 1000, .songs = g_string_append(songs, "]}")->str};
+    GeezerService *s = edit_service(&f, NULL);
+    g_autoptr(GError) error = NULL;
+    gboolean verified = FALSE;
+    g_autofree char *id = geezer_service_create_queue_playlist(s, "42", "Road trip", NULL, GEEZER_PLAYLIST_COLLABORATIVE,
+                                                               ids, NULL, &verified, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(id, ==, "81");
+    g_assert_true(verified);
+    g_ptr_array_add(ids, g_strdup("1001"));
+    assert_invalid_playlist_queue(s, ids);
+    g_assert_cmpuint(f.common.authentications, ==, 1);
+    g_assert_cmpuint(f.manages, ==, 1);
+    g_assert_cmpuint(f.headers, ==, 1);
+    geezer_service_free(s);
+}
+
 static void test_favourite_path_validation(void)
 {
     const gchar *valid[][2] = {
@@ -7145,6 +7376,23 @@ static void test_single_attempt_writes(void)
         g_assert_cmpuint(edit.adds, ==, sent);
         g_assert_cmpuint(edit.common.fresh_connect, ==, 1);
         g_assert_cmpuint(edit.common.http11, ==, failures[i] != CURLOPT_FRESH_CONNECT);
+        geezer_service_free(s);
+
+        g_autoptr(GPtrArray) ids = queue_playlist_ids();
+        EditFixture queue = queue_create;
+        queue.common.reject_option = failures[i];
+        s = edit_service(&queue, NULL);
+        geezer_service_test_write_options(s, observe_write_option);
+        dispatched = !sent;
+        gboolean verified = !sent;
+        g_autofree char *id = create_queue_playlist(s, ids, &dispatched, &verified, NULL);
+        g_assert_cmpstr(id, ==, sent ? "81" : NULL);
+        g_assert_cmpint(g_atomic_int_get(&dispatched), ==, sent);
+        g_assert_cmpint(verified, ==, sent);
+        g_assert_cmpuint(queue.manages, ==, sent);
+        g_assert_cmpuint(queue.headers, ==, sent);
+        g_assert_cmpuint(queue.common.fresh_connect, ==, 1);
+        g_assert_cmpuint(queue.common.http11, ==, failures[i] != CURLOPT_FRESH_CONNECT);
         geezer_service_free(s);
 
         const PrivacyStep steps[] = {{NULL, PUBLIC_PROFILE}, {SET_SOCIAL("0"), PRIVACY_ACK}, {NULL, PRIVATE_PROFILE}};
@@ -8272,6 +8520,11 @@ int main(int argc, char **argv)
     g_test_add_func("/service/playlist/create/allocations", test_create_playlist_allocations);
     g_test_add_func("/service/playlist/create/preflight", test_create_playlist_preflight);
     g_test_add_func("/service/playlist/create/uncertain", test_create_playlist_uncertain);
+    g_test_add_func("/service/playlist/create/queue-preflight", test_queue_playlist_preflight);
+    g_test_add_func("/service/playlist/create/queue-readback", test_queue_playlist_readback);
+    g_test_add_func("/service/playlist/create/queue-uncertain", test_queue_playlist_uncertain);
+    g_test_add_func("/service/playlist/create/queue-limit", test_queue_playlist_limit);
+    g_test_add_func("/service/playlist/create/queue-cancellation", test_queue_playlist_cancellation);
     g_test_add_func("/service/playlist/manage-actions", test_manage_playlist_actions);
     g_test_add_func("/service/playlist/manage-preflight", test_manage_playlist_preflight);
     g_test_add_func("/service/playlist/manage-uncertain", test_manage_playlist_uncertain);

@@ -67,13 +67,13 @@ typedef struct {
     guint favourite_reads, favourite_writes, favourite_changes, favourite_refreshes;
     ProfileReply saved_profile;
     guint saved_profile_offset, saved_profile_limit, album_date_batches, album_date_ids;
-    guint playlist_writes, confirmed_adds, confirmed_removes, playlist_errors;
+    guint playlist_writes, playlist_headers, confirmed_adds, confirmed_removes, playlist_errors;
     guint menu_reads, browse_menu_reads, menu_rows, publications, menu_errors;
     guint managed[GEEZER_PLAYLIST_CREATE + 1], menu_invalidations;
     gboolean menu_error, menu_omits_total, menu_denies_favourite, menu_dates, menu_hidden;
     const gchar *song_pages[3];
     gboolean playlist_transport_error;
-    const gchar *playlist_write_reply, *expected_playlist_reason;
+    const gchar *playlist_write_reply, *playlist_header_reply, *expected_playlist_reason;
     guint fail_favourite_offset;
     guint errors, changes, listing_changes, release_changes, suggestion_changes, queue_edits, account_changes;
     gchar *last_error, *last_edit;
@@ -692,6 +692,7 @@ static void enter_transport(Fixture *fixture, const gchar *key, guint playlist, 
     if (g_str_equal(key, "privacy-write")) ++fixture->privacy_writes;
     if (g_str_has_prefix(key, "favourite-write:")) ++fixture->favourite_writes;
     if (g_str_has_prefix(key, "playlist-write:")) ++fixture->playlist_writes;
+    if (g_str_equal(key, "playlist-header")) ++fixture->playlist_headers;
     if (g_str_equal(key, "playlist-menu")) ++fixture->menu_reads;
     if (g_str_equal(key, "playlist-browse")) ++fixture->browse_menu_reads;
     if (releases->artist) {
@@ -788,8 +789,10 @@ static int transport(void *userdata, const char *url, const char *json,
     else if (strstr(url, "method=playlist.delete&")) key = g_strdup("playlist-write:delete");
     else if (strstr(url, "method=playlist.addFavorite&")) key = g_strdup("playlist-write:follow");
     else if (strstr(url, "method=playlist.deleteFavorite&")) key = g_strdup("playlist-write:unfollow");
-    else if (strstr(url, "method=deezer.pagePlaylist&")) key = g_strdup("playlist-header");
-    else if (strstr(url, "method=album.getDiscography")) {
+    else if (strstr(url, "method=deezer.pagePlaylist&")) {
+        key = g_strdup("playlist-header");
+        reply = g_strdup(fixture->playlist_header_reply);
+    } else if (strstr(url, "method=album.getDiscography")) {
         g_error("Discography must not fall back to the gateway");
     } else if (g_str_equal(url, "https://pipe.deezer.com/api") && json && strstr(json, "GeezerArtistReleases")) {
         g_assert_null(cookie);
@@ -2235,6 +2238,10 @@ static void test_flow_refill(void)
     geezer_controller_pause(c);
     ready(&f, GEEZER_PLAYER_PAUSED);
     g_assert_cmpstr(geezer_controller_source_title(c), ==, "Flow — Calm");
+    guint count, repeats;
+    g_autoptr(GeezerQueuePlaylist) flow = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(flow);
+    g_assert_cmpuint(count + repeats, ==, 4);
     geezer_controller_clear_upcoming(c);
     g_assert_false(geezer_controller_can_next(c));
     geezer_controller_undo(c);
@@ -5247,6 +5254,9 @@ static void test_playlist_jobs(void)
                !geezer_controller_refreshing_favourites(c));
     track_paused(&f);
     queue_path(&f, "/playlist/12", GEEZER_QUEUE_APPEND);
+    guint count, repeats;
+    g_autoptr(GeezerQueuePlaylist) snapshot = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(snapshot);
     guint64 serials[7], revision = geezer_controller_queue_revision(c);
     capture_serials(c, serials, G_N_ELEMENTS(serials));
     guint favourites = f.favourite_changes;
@@ -5279,6 +5289,7 @@ static void test_playlist_jobs(void)
     g_assert_cmpuint(f.confirmed_adds, ==, 0);
     g_assert_false(geezer_controller_can_switch(c));
     g_assert_false(geezer_controller_edit_playlist_track(c, "/playlist/12", "/track/101", TRUE));
+    g_assert_false(geezer_controller_save_queue_playlist(c, snapshot, "Busy", NULL, GEEZER_PLAYLIST_PRIVATE));
     WAIT_UNTIL(f.confirmed_adds == 1);
     g_assert_true(geezer_controller_can_switch(c));
     g_assert_true(geezer_controller_edit_playlist_track(c, "/playlist/12", "/track/400002", FALSE));
@@ -5330,6 +5341,171 @@ static void test_create_playlist(void)
     g_assert_cmpuint(f.playlist_writes, ==, 2);
     g_assert_cmpuint(geezer_controller_queue_revision(c), ==, queue);
     fixture_clear(&f);
+}
+
+static void test_queue_playlist_order(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    observe_playlist_jobs(&f);
+    GeezerController *c = f.controller;
+    g_mutex_lock(&f.mutex);
+    f.collection_total = 3;
+    f.playlist_write_reply = "{\"error\":[],\"results\":1002}";
+    /* Verification can only succeed in the moved order, not provider or serial order. */
+    f.playlist_header_reply = "{\"results\":{\"DATA\":{\"PLAYLIST_ID\":1002,\"TYPE\":0,\"PARENT_USER_ID\":42},"
+        "\"SONGS\":{\"total\":3,\"data\":[{\"SNG_ID\":100002},{\"SNG_ID\":100000},{\"SNG_ID\":100001}]}}}";
+    g_mutex_unlock(&f.mutex);
+    queue_path(&f, "/playlist/12", GEEZER_QUEUE_NEXT);
+    guint64 serials[3];
+    capture_serials(c, serials, G_N_ELEMENTS(serials));
+    g_assert_true(geezer_controller_move_serial(c, serials[2], serials[0]));
+    guint64 moved[] = {serials[2], serials[0], serials[1]}, revision = geezer_controller_queue_revision(c);
+    g_assert_null(geezer_controller_current(c));
+    guint count, repeats;
+    g_autoptr(GeezerQueuePlaylist) snapshot = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(snapshot);
+    g_assert_cmpuint(count, ==, 3);
+    g_assert_cmpuint(repeats, ==, 0);
+    guint read = gate_add(&f, "playlist-header");
+    g_assert_true(geezer_controller_save_queue_playlist(c, snapshot, "Moved", NULL, GEEZER_PLAYLIST_PRIVATE));
+    g_clear_pointer(&snapshot, geezer_queue_playlist_free);
+    WAIT_UNTIL(gate_entered(&f, read));
+    g_assert_cmpuint(f.managed[GEEZER_PLAYLIST_CREATE], ==, 0);
+    g_assert_false(geezer_controller_create_playlist(c, "Busy", NULL, GEEZER_PLAYLIST_PRIVATE, NULL));
+    gate_release(&f, read);
+    WAIT_UNTIL(f.managed[GEEZER_PLAYLIST_CREATE] == 1);
+    g_assert_cmpuint(f.playlist_writes, ==, 1);
+    g_assert_cmpuint(f.playlist_headers, ==, 1);
+    g_assert_cmpuint(geezer_controller_queue_revision(c), ==, revision);
+    g_assert_null(geezer_controller_current(c));
+    assert_serials(c, moved, G_N_ELEMENTS(moved));
+    geezer_controller_undo(c);
+    assert_serials(c, serials, G_N_ELEMENTS(serials));
+    fixture_clear(&f);
+}
+
+static void test_queue_playlist_preflight(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    guint count, repeats;
+    g_autoptr(GError) error = NULL;
+    g_assert_null(geezer_controller_queue_playlist(c, &count, &repeats, NULL));
+    /* A valid catalogue string can still be unsafe in a numeric song tuple. */
+    f.song_pages[0] = "{\"results\":{\"total\":2,\"data\":[{\"SNG_ID\":1},{\"SNG_ID\":\"9007199254740992\"}]}}";
+    queue_path(&f, "/playlist/12", GEEZER_QUEUE_NEXT);
+    g_assert_null(geezer_controller_queue_playlist(c, &count, &repeats, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    geezer_controller_undo(c);
+
+    /* Playlist 13 repeats one ID at positions 4 and 77. */
+    g_mutex_lock(&f.mutex); f.collection_total = 1001; g_mutex_unlock(&f.mutex);
+    queue_path(&f, "/playlist/13", GEEZER_QUEUE_NEXT);
+    g_autoptr(GeezerQueuePlaylist) snapshot = geezer_controller_queue_playlist(c, &count, &repeats, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(snapshot);
+    g_assert_cmpuint(count, ==, 1000);
+    g_assert_cmpuint(repeats, ==, 1);
+    queue_path(&f, "/track/101", GEEZER_QUEUE_NEXT);
+    g_assert_null(geezer_controller_queue_playlist(c, &count, &repeats, &error));
+    g_assert_nonnull(error);
+    fixture_clear(&f);
+    g_assert_cmpuint(f.playlist_writes, ==, 0);
+}
+
+static void test_queue_playlist_mixed_owners(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    GeezerController *c = f.controller;
+    queue_path(&f, "/track/101", GEEZER_QUEUE_NEXT);
+    guint64 old = queue_item(c, 0)->serial;
+    g_mutex_lock(&f.mutex); f.verified_id_override = 43; g_mutex_unlock(&f.mutex);
+    geezer_controller_authenticate(c);
+    WAIT_UNTIL(!g_strcmp0(geezer_controller_account_id(c), "43") && !geezer_controller_browsing(c));
+    queue_path(&f, "/track/101", GEEZER_QUEUE_NEXT);
+    /* The second occurrence would be skipped, but still has to belong to 43. */
+    g_assert_cmpuint(queue_item(c, 1)->serial, ==, old);
+    guint count, repeats;
+    g_assert_null(geezer_controller_queue_playlist(c, &count, &repeats, NULL));
+    geezer_controller_remove_serial(c, old);
+    g_autoptr(GeezerQueuePlaylist) own = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(own);
+    g_assert_cmpuint(count, ==, 1);
+    fixture_clear(&f);
+    g_assert_cmpuint(f.playlist_writes, ==, 0);
+}
+
+static void test_queue_playlist_failures(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    observe_playlist_jobs(&f);
+    GeezerController *c = f.controller;
+    queue_path(&f, "/track/101", GEEZER_QUEUE_NEXT);
+    guint count, repeats;
+    g_autoptr(GeezerQueuePlaylist) snapshot = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(snapshot);
+    g_mutex_lock(&f.mutex); f.auth_error = TRUE; g_mutex_unlock(&f.mutex);
+    f.expected_playlist_reason = "No change was sent";
+    g_assert_true(geezer_controller_save_queue_playlist(c, snapshot, "Unsent", NULL, GEEZER_PLAYLIST_PRIVATE));
+    WAIT_UNTIL(f.playlist_errors == 1);
+    g_assert_cmpuint(f.playlist_writes, ==, 0);
+
+    g_mutex_lock(&f.mutex); f.auth_error = FALSE; f.playlist_transport_error = TRUE; g_mutex_unlock(&f.mutex);
+    f.expected_playlist_reason = "Playlist creation could not be confirmed";
+    g_assert_true(geezer_controller_save_queue_playlist(c, snapshot, "Lost", NULL, GEEZER_PLAYLIST_PRIVATE));
+    WAIT_UNTIL(f.playlist_errors == 2);
+    g_assert_cmpuint(f.playlist_writes, ==, 1);
+    g_assert_cmpuint(f.playlist_headers, ==, 0);
+
+    g_mutex_lock(&f.mutex);
+    f.playlist_transport_error = FALSE;
+    f.playlist_write_reply = "{\"error\":[],\"results\":1002}";
+    f.header_error = TRUE;
+    g_mutex_unlock(&f.mutex);
+    f.expected_playlist_reason = "Playlist created, but";
+    g_assert_true(geezer_controller_save_queue_playlist(c, snapshot, "Unverified", NULL, GEEZER_PLAYLIST_PRIVATE));
+    WAIT_UNTIL(f.playlist_errors == 3);
+    fixture_clear(&f);
+    g_assert_cmpuint(f.playlist_writes, ==, 2);
+    g_assert_cmpuint(f.playlist_headers, ==, 1);
+    g_assert_cmpuint(f.managed[GEEZER_PLAYLIST_CREATE], ==, 0);
+}
+
+static void test_queue_playlist_account(void)
+{
+    Fixture f;
+    fixture_init(&f, TRUE);
+    observe_playlist_jobs(&f);
+    GeezerController *c = f.controller;
+    queue_path(&f, "/track/101", GEEZER_QUEUE_NEXT);
+    guint count, repeats;
+    g_autoptr(GeezerQueuePlaylist) stale = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(stale);
+    /* Neither the listener ID nor the credential distinguishes these sessions. */
+    GeezerConfig renewal = {.active_id = "42", .arl = (gchar *)token};
+    geezer_controller_activate_account(c, &renewal, "Renewed", NULL, 0);
+    g_assert_false(geezer_controller_save_queue_playlist(c, stale, "Old", NULL, GEEZER_PLAYLIST_PRIVATE));
+    g_autoptr(GeezerQueuePlaylist) fresh = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(fresh);
+    guint held = gate_add(&f, "playlist-write:create");
+    g_mutex_lock(&f.mutex); f.playlist_write_reply = "{\"error\":[],\"results\":1002}"; g_mutex_unlock(&f.mutex);
+    g_assert_true(geezer_controller_save_queue_playlist(c, fresh, "New", NULL, GEEZER_PLAYLIST_PRIVATE));
+    WAIT_UNTIL(gate_entered(&f, held));
+    GeezerConfig next = {.active_id = "43", .arl = (gchar *)other_token};
+    geezer_controller_activate_account(c, &next, "Second", NULL, 0);
+    g_assert_false(geezer_controller_can_switch(c));
+    gate_release(&f, held);
+    WAIT_UNTIL(geezer_controller_can_switch(c));
+    g_assert_false(geezer_controller_save_queue_playlist(c, fresh, "Wrong account", NULL, GEEZER_PLAYLIST_PRIVATE));
+    fixture_clear(&f);
+    g_assert_cmpuint(f.playlist_writes, ==, 1);
+    g_assert_cmpuint(f.playlist_headers, ==, 0);
+    g_assert_cmpuint(f.managed[GEEZER_PLAYLIST_CREATE] + f.playlist_errors + f.menu_invalidations, ==, 0);
 }
 
 static void test_manage_foreign_playlist(void)
@@ -10158,6 +10334,11 @@ static void test_continuation_committed_tail_append(void)
     ready(&f, GEEZER_PLAYER_PAUSED);
     guint n = geezer_controller_queue(c)->len;
     g_assert_cmpuint(n, >, 2); /* A generated future really was committed. */
+    /* Unlike resume below, an explicit playlist includes the committed tail. */
+    guint count, repeats;
+    g_autoptr(GeezerQueuePlaylist) playlist = geezer_controller_queue_playlist(c, &count, &repeats, NULL);
+    g_assert_nonnull(playlist);
+    g_assert_cmpuint(count + repeats, ==, n - 1);
     g_autofree guint64 *serials = g_new(guint64, n);
     capture_serials(c, serials, n);
     g_assert_cmpuint(serials[0], ==, seed);
@@ -11898,6 +12079,11 @@ int main(int argc, char **argv)
     g_test_add_data_func("/controller/playlist/same-profile", "42", test_playlist_verified_profile);
     g_test_add_func("/controller/playlist/jobs", test_playlist_jobs);
     g_test_add_func("/controller/playlist/create", test_create_playlist);
+    g_test_add_func("/controller/playlist/queue-order", test_queue_playlist_order);
+    g_test_add_func("/controller/playlist/queue-preflight", test_queue_playlist_preflight);
+    g_test_add_func("/controller/playlist/queue-mixed-owners", test_queue_playlist_mixed_owners);
+    g_test_add_func("/controller/playlist/queue-failures", test_queue_playlist_failures);
+    g_test_add_func("/controller/playlist/queue-account", test_queue_playlist_account);
     g_test_add_func("/controller/playlist/manage-foreign", test_manage_foreign_playlist);
     g_test_add_func("/controller/playlist/manage-delete-during-snapshot", test_manage_delete_during_snapshot);
     g_test_add_func("/controller/playlist/manage-uncertain-delete", test_manage_uncertain_delete);

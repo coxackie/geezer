@@ -25,6 +25,7 @@ static gchar *test_home;
 
 static GtkWidget *find_visible_label(GtkWidget *widget, const gchar *text);
 static void connect_playback_account(GeezerController *controller);
+static void refresh_account(GeezerController *controller);
 typedef struct { AudioPeer peer; gint fd; GThread *thread; } SourceAudio;
 static SourceAudio *prepare_source_audio(GeezerPlayer *player, const gchar *peer_key, guint rate);
 static void start_source_audio(SourceAudio *audio)
@@ -552,7 +553,7 @@ static void assert_window(GeezerApplication *application, GtkWindow *window)
                               "present", "back", "forward", "lyrics", "queue", "search", "account",
                               "open-link", "about", "shortcuts", "select",
                               "select-all", "select-none", "selection-next", "selection-append",
-                              "queue-clear", "undo", "refresh-library", "refresh-recents"};
+                              "queue-save", "queue-clear", "undo", "refresh-library", "refresh-recents"};
     for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
         GAction *action = g_action_map_lookup_action(G_ACTION_MAP(application), actions[i]);
         g_assert_nonnull(action);
@@ -6270,11 +6271,11 @@ static int preferences_transport(void *data, const char *url, const char *json, 
 }
 
 typedef enum { PLAYLIST_NO_WRITE, PLAYLIST_ADD, PLAYLIST_REMOVE, PLAYLIST_DELETE, PLAYLIST_FOLLOW, PLAYLIST_UNFOLLOW,
-               PLAYLIST_CREATE, PLAYLIST_CREATE_TRACK } PlaylistWrite;
+               PLAYLIST_CREATE, PLAYLIST_CREATE_TRACK, PLAYLIST_CREATE_QUEUE } PlaylistWrite;
 typedef enum { MENU_ORIGINAL = 1, MENU_CHANGED, MENU_EMPTY, MENU_FAILURE, MENU_UNPROVEN, MENU_UNPROVEN_EMPTY, MENU_LATE_ADDED, MENU_FOREIGN_CHART, MENU_SORT_DATES } MenuReply;
 typedef struct {
     gint expected_write, adds, removes, expect_read, menu_reads, foreign_headers; /* atomic worker counters/permits */
-    gint management_writes;
+    gint management_writes, queue_created, queue_readbacks, offline;
     GAsyncQueue *menu_gate, *ack_gate;
     guint playlists_changed, invalidations, edits_confirmed, management_confirmed;
     gint confirmed_action;
@@ -6314,7 +6315,8 @@ static void playlist_ui_write(PlaylistUi *ui, PlaylistWrite edit, const gchar *j
         [PLAYLIST_DELETE] = "{\"playlist_id\":\"81\"}", [PLAYLIST_FOLLOW] = "{\"parent_playlist_id\":82}",
         [PLAYLIST_UNFOLLOW] = "{\"playlist_id\":82}",
         [PLAYLIST_CREATE] = "{\"title\":\"New mix\",\"description\":\"\",\"status\":1,\"songs\":[]}",
-        [PLAYLIST_CREATE_TRACK] = "{\"title\":\"New mix\",\"description\":\"For friends\",\"status\":2,\"songs\":[[92,0]]}"
+        [PLAYLIST_CREATE_TRACK] = "{\"title\":\"New mix\",\"description\":\"For friends\",\"status\":2,\"songs\":[[92,0]]}",
+        [PLAYLIST_CREATE_QUEUE] = "{\"title\":\"New mix\",\"description\":\"\",\"status\":1,\"songs\":[[92,0],[91,0],[93,0]]}"
     };
     cJSON *expected = geezer_json_parse(bodies[edit]);
     g_assert_true(cJSON_Compare(actual, expected, TRUE));
@@ -6354,9 +6356,13 @@ static int playlist_ui_transport(void *data, const char *url, const char *json, 
     PlaylistUi *ui = data;
     static const gchar songs[] = "{\"total\":2,\"data\":[{\"SNG_ID\":91,\"SNG_TITLE\":\"First track\"},"
         "{\"SNG_ID\":92,\"SNG_TITLE\":\"Selected track\"}]}";
+    static const gchar saved_queue[] = "{\"PLAYLIST_ID\":84,\"TYPE\":0,\"PARENT_USER_ID\":42,"
+        "\"TITLE\":\"New mix\",\"DESCRIPTION\":\"\",\"STATUS\":1}";
     g_autofree gchar *page = NULL;
     const gchar *reply;
-    if (playlist_ui_profile_read(url, json)) {
+    if (strstr(url, "method=deezer.getUserData&") && g_atomic_int_get(&ui->offline))
+        reply = "{\"results\":{\"USER\":{\"USER_ID\":0}}}";
+    else if (playlist_ui_profile_read(url, json)) {
         /* Each cold open, write preflight and refresh needs its own permit. */
         g_assert_true(g_atomic_int_compare_and_exchange(&ui->expect_read, TRUE, FALSE));
         g_atomic_int_inc(&ui->menu_reads);
@@ -6370,7 +6376,8 @@ static int playlist_ui_transport(void *data, const char *url, const char *json, 
         guint total = 0;
         GString *rows = g_string_new("{\"results\":{\"TAB\":{\"playlists\":{\"data\":[");
         if (response == MENU_CHANGED) {
-            g_string_append(rows, "{\"PLAYLIST_ID\":84,\"TYPE\":0,\"TITLE\":\"Renamed owned\",\"PARENT_USER_ID\":42}");
+            g_string_append(rows, g_atomic_int_get(&ui->queue_created) ? saved_queue :
+                "{\"PLAYLIST_ID\":84,\"TYPE\":0,\"TITLE\":\"Renamed owned\",\"PARENT_USER_ID\":42}");
             ++total;
         } else if (response == MENU_SORT_DATES) {
             /* The three owned destinations are in neither date nor title order. */
@@ -6438,6 +6445,16 @@ static int playlist_ui_transport(void *data, const char *url, const char *json, 
             gboolean selected = !strcmp(id, "84") ? g_atomic_int_get(&ui->adds) != 0 :
                 strcmp(id, "81") || !g_atomic_int_get(&ui->removes);
             const gchar *rows = selected ? songs : "{\"total\":1,\"data\":[{\"SNG_ID\":91,\"SNG_TITLE\":\"First track\"}]}";
+            if (!strcmp(id, "84") && g_atomic_int_get(&ui->queue_created)) {
+                g_assert_nonnull(strstr(url, "method=deezer.pagePlaylist&"));
+                g_assert_cmpfloat(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(body, "start")), ==, 0);
+                double limit = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(body, "nb"));
+                g_assert_cmpfloat(limit, >=, 3);
+                g_assert_cmpfloat(limit, <=, 1000);
+                g_atomic_int_inc(&ui->queue_readbacks);
+                record = saved_queue;
+                rows = "{\"total\":3,\"data\":[{\"SNG_ID\":92},{\"SNG_ID\":91},{\"SNG_ID\":93}]}";
+            }
             reply = page = strstr(url, "method=deezer.pagePlaylist&") ?
                 g_strdup_printf("{\"results\":{\"DATA\":%s,\"SONGS\":%s}}", record, rows) :
                 g_strdup_printf("{\"results\":%s}", rows);
@@ -6447,7 +6464,10 @@ static int playlist_ui_transport(void *data, const char *url, const char *json, 
         playlist_ui_write(ui, strstr(url, "method=playlist.addSongs&") ? PLAYLIST_ADD : PLAYLIST_REMOVE, json);
         reply = "{\"results\":true}";
     } else if (strstr(url, "method=playlist.create&")) {
-        playlist_ui_write(ui, g_atomic_int_get(&ui->expected_write) == PLAYLIST_CREATE_TRACK ? PLAYLIST_CREATE_TRACK : PLAYLIST_CREATE, json);
+        PlaylistWrite edit = g_atomic_int_get(&ui->expected_write);
+        g_assert_true(edit == PLAYLIST_CREATE || edit == PLAYLIST_CREATE_TRACK || edit == PLAYLIST_CREATE_QUEUE);
+        playlist_ui_write(ui, edit, json);
+        if (edit == PLAYLIST_CREATE_QUEUE) g_atomic_int_set(&ui->queue_created, TRUE);
         reply = "{\"results\":84,\"error\":[]}";
     } else if (strstr(url, "method=playlist.delete&") || strstr(url, "method=playlist.addFavorite&") ||
                strstr(url, "method=playlist.deleteFavorite&")) {
@@ -6521,7 +6541,7 @@ static void connect_playback_account(GeezerController *controller)
     connect_playlist_account(controller);
 }
 
-static PlaylistUi *start_playlist_ui(GeezerApplication *app)
+static PlaylistUi *start_empty_playlist_ui(GeezerApplication *app)
 {
     /* The fixture dismissed the account prompt; wait for it to release focus. */
     GtkWindow *window = gtk_application_get_active_window(GTK_APPLICATION(app));
@@ -6539,7 +6559,13 @@ static PlaylistUi *start_playlist_ui(GeezerApplication *app)
     g_signal_connect(controller, "playlist-managed", G_CALLBACK(management_confirmed), ui);
     connect_playlist_account(controller);
     g_assert_null(geezer_controller_playlists(controller));
+    return ui;
+}
 
+static PlaylistUi *start_playlist_ui(GeezerApplication *app)
+{
+    PlaylistUi *ui = start_empty_playlist_ui(app);
+    GeezerController *controller = geezer_application_test_controller(app);
     /* The same track is already queued. NEXT on an empty queue does not play it. */
     const gchar *paths[] = {"/track/92"};
     g_assert_true(geezer_controller_queue_paths(controller, paths, 1, GEEZER_QUEUE_NEXT));
@@ -9127,8 +9153,9 @@ static void check_saved_album_sort(GeezerApplication *app, GtkWindow *window)
     geezer_application_test_display_listing(app, NULL, NULL);
 }
 
-static AdwAlertDialog *open_create_dialog(GtkWindow *window, GtkWidget *opener, gboolean track)
+static AdwAlertDialog *open_create_dialog(GtkWindow *window, GtkWidget *opener, PlaylistWrite edit)
 {
+    gboolean track = edit == PLAYLIST_CREATE_TRACK, queue = edit == PLAYLIST_CREATE_QUEUE;
     g_assert_nonnull(opener);
     g_assert_true(gtk_widget_is_sensitive(opener));
     g_assert_true(gtk_widget_activate(opener));
@@ -9136,6 +9163,7 @@ static AdwAlertDialog *open_create_dialog(GtkWindow *window, GtkWidget *opener, 
     while (!(dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window))))
         g_main_context_iteration(NULL, TRUE);
     AdwAlertDialog *alert = ADW_ALERT_DIALOG(dialog);
+    g_assert_cmpstr(adw_alert_dialog_get_heading(alert), ==, queue ? "Save Queue as Playlist" : "Create playlist");
     g_assert_cmpstr(adw_alert_dialog_get_response_label(alert, "create"), ==, track ? "Create and add track" : "Create");
     g_assert_cmpstr(adw_alert_dialog_get_close_response(alert), ==, "cancel");
     g_assert_false(adw_alert_dialog_get_response_enabled(alert, "create"));
@@ -9148,11 +9176,11 @@ static AdwAlertDialog *open_create_dialog(GtkWindow *window, GtkWidget *opener, 
     AdwComboRow *visibility = ADW_COMBO_ROW(find_widget(GTK_WIDGET(alert), ADW_TYPE_COMBO_ROW));
     GtkStringList *choices = GTK_STRING_LIST(adw_combo_row_get_model(visibility));
     g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(choices)), ==, 3);
-    g_assert_cmpuint(adw_combo_row_get_selected(visibility), ==, GEEZER_PLAYLIST_PUBLIC);
+    g_assert_cmpuint(adw_combo_row_get_selected(visibility), ==, queue ? GEEZER_PLAYLIST_PRIVATE : GEEZER_PLAYLIST_PUBLIC);
     g_assert_cmpstr(gtk_string_list_get_string(choices, GEEZER_PLAYLIST_PUBLIC), ==, "Public");
     g_assert_cmpstr(gtk_string_list_get_string(choices, GEEZER_PLAYLIST_PRIVATE), ==, "Private");
     g_assert_cmpstr(gtk_string_list_get_string(choices, GEEZER_PLAYLIST_COLLABORATIVE), ==, "Public collaborative");
-    adw_combo_row_set_selected(visibility, track ? GEEZER_PLAYLIST_COLLABORATIVE : GEEZER_PLAYLIST_PRIVATE);
+    if (!queue) adw_combo_row_set_selected(visibility, track ? GEEZER_PLAYLIST_COLLABORATIVE : GEEZER_PLAYLIST_PRIVATE);
     if (track) {
         GtkWidget *description = g_object_get_data(G_OBJECT(alert), "description");
         g_assert_cmpstr(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(description)), ==, "Description (optional)");
@@ -9168,13 +9196,13 @@ static void submit_create_dialog(GeezerApplication *app, GtkWindow *window, Play
     click_response(window, alert, "create");
     wait_management_write(ui, 1);
     g_assert_false(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "playlist-manage"));
-    g_atomic_int_set(&ui->expect_read, TRUE);
-    g_async_queue_push(ui->ack_gate, GINT_TO_POINTER(1));
+    g_assert_false(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "queue-save"));
+    release_management_ack(ui, GEEZER_PLAYLIST_CREATE);
     deliver_menu(ui, MENU_CHANGED);
     g_assert_true(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "playlist-manage"));
-    g_assert_cmpint(ui->confirmed_action, ==, GEEZER_PLAYLIST_CREATE);
     g_assert_cmpint(playlist_write_count(ui), ==, 1);
-    assert_playlist_queue_unchanged(app, ui->queue_revision);
+    if (edit == PLAYLIST_CREATE_QUEUE) g_assert_cmpint(g_atomic_int_get(&ui->queue_readbacks), ==, 1);
+    else assert_playlist_queue_unchanged(app, ui->queue_revision);
 }
 
 static void check_create_personal(GeezerApplication *app, GtkWindow *window)
@@ -9187,14 +9215,14 @@ static void check_create_personal(GeezerApplication *app, GtkWindow *window)
     GtkWidget *filters = find_named(heading, "playlist-filters");
     g_assert_true(gtk_widget_get_parent(create) == gtk_widget_get_next_sibling(gtk_widget_get_parent(filters)));
     g_assert_true(gtk_widget_get_mapped(create)); /* All, even with an empty library. */
-    g_autoptr(AdwAlertDialog) cancel = open_create_dialog(window, create, FALSE);
+    g_autoptr(AdwAlertDialog) cancel = open_create_dialog(window, create, PLAYLIST_CREATE);
     click_response(window, cancel, "cancel");
     g_signal_emit_by_name(playlist_filter(window, "Personal"), "clicked");
     g_assert_true(gtk_widget_get_mapped(create) && gtk_widget_is_sensitive(create));
     g_assert_false(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "select-all"));
     g_signal_emit_by_name(playlist_filter(window, "Added"), "clicked");
     g_assert_true(gtk_widget_get_mapped(create));
-    g_autoptr(AdwAlertDialog) submit = open_create_dialog(window, create, FALSE);
+    g_autoptr(AdwAlertDialog) submit = open_create_dialog(window, create, PLAYLIST_CREATE);
     submit_create_dialog(app, window, ui, submit, PLAYLIST_CREATE);
 }
 
@@ -9205,7 +9233,7 @@ static void check_create_from_track(GeezerApplication *app, GtkWindow *window)
     deliver_menu(ui, MENU_EMPTY);
     while (!find_label_if(GTK_WIDGET(menu), "No editable playlists found.", gtk_widget_get_mapped))
         g_main_context_iteration(NULL, TRUE);
-    g_autoptr(AdwAlertDialog) submit = open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "New playlist"), TRUE);
+    g_autoptr(AdwAlertDialog) submit = open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "New playlist"), PLAYLIST_CREATE_TRACK);
     submit_create_dialog(app, window, ui, submit, PLAYLIST_CREATE_TRACK);
 }
 
@@ -9215,13 +9243,93 @@ static void check_create_relogin(GeezerApplication *app, GtkWindow *window)
     g_autoptr(GtkPopoverMenu) menu = open_loading_submenu(playlist_queue_button(app, window), ui);
     deliver_menu(ui, MENU_ORIGINAL);
     assert_destinations(menu);
-    g_autoptr(AdwAlertDialog) stale = open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "New playlist"), TRUE);
+    g_autoptr(AdwAlertDialog) stale = open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "New playlist"), PLAYLIST_CREATE_TRACK);
     connect_playlist_account(geezer_application_test_controller(app)); /* Same verified user, new session. */
     while (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window)) == ADW_DIALOG(stale))
         g_main_context_iteration(NULL, TRUE);
     g_signal_emit_by_name(stale, "response", "create");
     g_assert_cmpint(playlist_write_count(ui), ==, 0);
     g_assert_true(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "playlist-manage"));
+}
+
+static AdwAlertDialog *open_queue_save_dialog(GtkWindow *window)
+{
+    GtkMenuButton *header = GTK_MENU_BUTTON(find_named(GTK_WIDGET(window), "queue-actions"));
+    g_assert_nonnull(header);
+    g_assert_true(menu_has_action(gtk_menu_button_get_menu_model(header), "app.queue-save"));
+    g_autoptr(GtkPopoverMenu) menu = open_parent_menu(header);
+    return open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "Save Queue as Playlist…"), PLAYLIST_CREATE_QUEUE);
+}
+
+static void check_create_queue(GeezerApplication *app, GtkWindow *window)
+{
+    PlaylistUi *ui = start_empty_playlist_ui(app);
+    GeezerController *controller = geezer_application_test_controller(app);
+    GAction *save = g_action_map_lookup_action(G_ACTION_MAP(app), "queue-save");
+    g_assert_nonnull(save);
+    g_assert_false(g_action_get_enabled(save));
+
+    /* Restore a stopped queue with one past occurrence and current + upcoming ABAC. */
+    const gchar *ids[] = {"90", "92", "91", "92", "93"};
+    GeezerSession *session = geezer_session_new();
+    session->account_id = g_strdup("42");
+    session->cursor = 1;
+    for (guint i = 0; i < G_N_ELEMENTS(ids); ++i) {
+        GeezerSessionItem *item = g_new0(GeezerSessionItem, 1);
+        item->serial = i + 1;
+        item->id = g_strdup(ids[i]);
+        item->title = g_strdup_printf("Track %s", ids[i]);
+        g_ptr_array_add(session->items, item);
+    }
+    g_assert_true(geezer_controller_restore_session(controller, session));
+    geezer_session_free(session);
+    /* Model a resolved substitute without playing audio. The original ID is still 92. */
+    g_set_str(&geezer_controller_current(controller)->track->id, "94");
+    playlist_queue_button(app, window);
+    g_assert_true(g_action_get_enabled(save));
+    g_signal_emit_by_name(find_named(GTK_WIDGET(window), "queue-find-button"), "clicked");
+    GtkEditable *entry = GTK_EDITABLE(find_named(GTK_WIDGET(window), "queue-find-entry"));
+    gtk_editable_set_text(entry, "91");
+    g_assert_false(g_action_get_enabled(save));
+    gtk_editable_set_text(entry, "");
+    g_assert_true(g_action_get_enabled(save));
+
+    g_autoptr(AdwAlertDialog) cancel = open_queue_save_dialog(window);
+    click_response(window, cancel, "cancel");
+    g_assert_true(geezer_controller_can_switch(controller));
+    g_assert_cmpint(playlist_write_count(ui), ==, 0);
+    g_autoptr(AdwAlertDialog) submit = open_queue_save_dialog(window);
+    const gchar *body = adw_alert_dialog_get_body(submit);
+    g_assert_nonnull(strstr(body, "3 tracks"));
+    g_assert_nonnull(strstr(body, "1 repeat will be skipped."));
+    geezer_controller_clear_upcoming(controller);
+    g_assert_cmpuint(geezer_controller_queue(controller)->len, ==, 2);
+    guint64 revision = geezer_controller_queue_revision(controller);
+    submit_create_dialog(app, window, ui, submit, PLAYLIST_CREATE_QUEUE);
+    g_assert_cmpuint(geezer_controller_queue_revision(controller), ==, revision);
+    g_assert_true(g_action_get_enabled(save)); /* Current alone is enough. */
+}
+
+static void check_create_queue_relogin(GeezerApplication *app, GtkWindow *window)
+{
+    PlaylistUi *ui = start_playlist_ui(app);
+    GeezerController *controller = geezer_application_test_controller(app);
+    playlist_queue_button(app, window);
+    g_autoptr(AdwAlertDialog) stale = open_queue_save_dialog(window);
+    g_assert_cmpstr(adw_alert_dialog_get_body(stale), ==, "1 track");
+    refresh_account(controller); /* Same verified ID, no intervening disconnect or queue change. */
+    while (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window)) == ADW_DIALOG(stale))
+        g_main_context_iteration(NULL, TRUE);
+    g_signal_emit_by_name(stale, "response", "create");
+    g_assert_true(geezer_controller_can_switch(controller));
+    g_assert_cmpint(playlist_write_count(ui), ==, 0);
+    g_assert_true(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "queue-save"));
+
+    g_atomic_int_set(&ui->offline, TRUE);
+    geezer_controller_authenticate(controller);
+    while (geezer_controller_authenticated(controller)) g_main_context_iteration(NULL, TRUE);
+    assert_playlist_queue_unchanged(app, ui->queue_revision);
+    g_assert_false(g_action_group_get_action_enabled(G_ACTION_GROUP(app), "queue-save"));
 }
 
 static GtkWidget *find_playlist_card(GtkWidget *widget, const gchar *path)
@@ -9601,6 +9709,8 @@ static void test_saved_album_sort(void) { run_display_fixture(check_saved_album_
 static void test_create_personal(void) { run_display_fixture(check_create_personal); }
 static void test_create_from_track(void) { run_display_fixture(check_create_from_track); }
 static void test_create_relogin(void) { run_display_fixture(check_create_relogin); }
+static void test_create_queue(void) { run_display_fixture(check_create_queue); }
+static void test_create_queue_relogin(void) { run_display_fixture(check_create_queue_relogin); }
 static void check_manage_delete(GeezerApplication *app, GtkWindow *window) { check_delete_completion(app, window, DELETE_STAY); }
 static void check_manage_delete_away(GeezerApplication *app, GtkWindow *window) { check_delete_completion(app, window, DELETE_AWAY); }
 static void check_delete_reopen(GeezerApplication *app, GtkWindow *window) { check_delete_completion(app, window, DELETE_REOPEN); }
@@ -16750,6 +16860,8 @@ int main(int argc, char **argv)
     g_test_add_func("/gui/playlist-create/personal-empty", test_create_personal);
     g_test_add_func("/gui/playlist-create/track-empty", test_create_from_track);
     g_test_add_func("/gui/playlist-create/relogin", test_create_relogin);
+    g_test_add_func("/gui/playlist-create/queue", test_create_queue);
+    g_test_add_func("/gui/playlist-create/queue-relogin", test_create_queue_relogin);
     g_test_add_func("/gui/player-title/link", test_link_title);
     g_test_add_func("/gui/player-title/copy-link", test_copy_link);
     g_test_add_func("/gui/player-title/album", test_album_title);

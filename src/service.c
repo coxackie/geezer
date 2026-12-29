@@ -32,7 +32,6 @@
 #define MAX_BROWSE_LIMIT 10000u
 #define MAX_FLOW_CHOICES 32u
 #define SMART_TRACK_LIMIT 2000u
-#define PLAYLIST_EDIT_LIMIT 1000u /* Raw profile rows or songs in one preflight. */
 #define SAVED_SNAPSHOT_LIMIT 1000u
 #define ALBUM_DATE_BATCH_SIZE 50u
 #define ALBUM_DETAIL_MS 6000L
@@ -450,7 +449,7 @@ static int request(GeezerService *client, const char *url, const char *json,
 static const char *const track_count_keys[] = {"NB_SONG", "NB_SONGS", "NB_TRAK", "nb_tracks", NULL};
 
 enum wire_check { WIRE_IDS, WIRE_ALBUM_IDS, WIRE_STRINGS, WIRE_LISTENER, WIRE_SONG,
-                  WIRE_SAVED_ALBUMS, WIRE_SAVED_ARTISTS };
+                  WIRE_SAVED_ALBUMS, WIRE_SAVED_ARTISTS, WIRE_PLAYLIST };
 
 /* cJSON strings end at decoded NUL and its numbers have already rounded to
  * double. Check those lossy spellings before using a gateway reply as edit
@@ -516,6 +515,7 @@ static bool wire_exact(char *text, size_t length, bool *kid_exact, enum wire_che
         if (kid_exact && !strcmp(key, "IS_KID")) *kid_exact = false;
         bool needs_exact = escaped || (check == WIRE_SAVED_ALBUMS && !strcmp(key, "ALB_ID")) ||
             (check == WIRE_SAVED_ARTISTS && !strcmp(key, "ART_ID")) ||
+            (check == WIRE_PLAYLIST && !strcmp(key, "STATUS")) ||
             (album_ids ? !strcmp(key, "id") : kid_exact ? g_strv_contains(privacy_numbers, key) :
             (g_strv_contains(numbers, key) || g_strv_contains(track_count_keys, key)));
         *quote = '"';
@@ -608,6 +608,7 @@ static cJSON *gateway_with_token(GeezerService *client, const char *method, cons
     if (!strcmp(method, "page.get")) check = WIRE_STRINGS;
     else if (!kid_exact && !strcmp(method, "deezer.getUserData")) check = WIRE_LISTENER;
     else if (!strcmp(method, "song.getListData")) check = WIRE_SONG;
+    else if (!strcmp(method, "deezer.pagePlaylist")) check = WIRE_PLAYLIST;
     else if (!strcmp(method, "deezer.pageProfile")) {
         const char *tab = string(field(body, "tab"));
         if (!strcmp(tab, "albums")) check = WIRE_SAVED_ALBUMS;
@@ -2682,6 +2683,11 @@ static bool playlist_numeric_id(const char *id)
     return g_ascii_string_to_unsigned(id, 10, 1, G_GUINT64_CONSTANT(9007199254740991), NULL, NULL);
 }
 
+gboolean geezer_service_playlist_track_id_valid(const gchar *id)
+{
+    return geezer_canonical_id_valid(id) && playlist_numeric_id(id);
+}
+
 /* Deezer uses PARENT_USER_ID, not collaborative STATUS or library membership.
  * Owning a chart never grants edit rights. Only profile cards can defer a
  * missing TYPE to write preflight; every fresh header needs an explicit type. */
@@ -2710,15 +2716,15 @@ static bool playlist_favourite_agrees(const cJSON *object, bool present)
 }
 
 /* Compare raw rows, before any filtering. A returned count alone cannot
- * prove the end at the cap; removing a song always needs an explicit total. */
+ * prove the end at the cap; song snapshots always need an explicit total. */
 static bool complete_playlist_section(const cJSON *section, int count, bool require_total)
 {
     const cJSON *total = single_field(section, "total"), *upper = single_field(section, "TOTAL");
     const cJSON *returned = single_field(section, "count"), *filtered = single_field(section, "filtered_count");
     const cJSON *start = single_field(section, "start"), *next = single_field(section, "next");
     const cJSON *more = single_field(section, "has_more");
-    return count <= (int)PLAYLIST_EDIT_LIMIT && (!require_total || total) &&
-        (count < (int)PLAYLIST_EDIT_LIMIT || total || upper || next || more) &&
+    return count <= (int)GEEZER_PLAYLIST_EDIT_LIMIT && (!require_total || total) &&
+        (count < (int)GEEZER_PLAYLIST_EDIT_LIMIT || total || upper || next || more) &&
         (!total || count_is(total, count)) && (!upper || count_is(upper, count)) &&
         (!returned || count_is(returned, count)) && (!filtered || count_is(filtered, 0)) &&
         (!start || count_is(start, 0)) && (!next || cJSON_IsNull(next)) && (!more || cJSON_IsFalse(more));
@@ -2741,7 +2747,8 @@ static int read_playlist_library(GeezerService *client, size_t offset, size_t li
     bool exact = false;
     cJSON *body = cJSON_CreateObject(), *doc = NULL;
     if (body && cJSON_AddStringToObject(body, "user_id", client->user_id) && cJSON_AddStringToObject(body, "tab", "playlists") &&
-        cJSON_AddNumberToObject(body, "start", 0) && cJSON_AddNumberToObject(body, "nb", snapshot ? PLAYLIST_EDIT_LIMIT : MAX_BROWSE_LIMIT))
+        cJSON_AddNumberToObject(body, "start", 0) &&
+        cJSON_AddNumberToObject(body, "nb", snapshot ? GEEZER_PLAYLIST_EDIT_LIMIT : MAX_BROWSE_LIMIT))
         doc = gateway_checked(client, "deezer.pageProfile", body, &exact);
     else fail(client, "out of memory");
     cJSON_Delete(body);
@@ -3695,7 +3702,7 @@ gboolean geezer_service_playlists_with_membership(GeezerService *service, const 
     if (!begin_operation(service, error)) return FALSE;
     struct playlist_membership membership = {0};
     int result = playlist_account(service, account_id, false);
-    if (!result) result = read_playlist_library(service, 0, PLAYLIST_EDIT_LIMIT, true, out, &membership);
+    if (!result) result = read_playlist_library(service, 0, GEEZER_PLAYLIST_EDIT_LIMIT, true, out, &membership);
     if (!result && !cancelled(service)) {
         *membership_known = membership.complete;
         return TRUE;
@@ -3711,24 +3718,34 @@ gboolean geezer_service_playlists_with_membership(GeezerService *service, const 
 
 /* A single page ties the owner, count and all raw song IDs to the same
  * response. Never stitch potentially changing pages or count rendered rows. */
-static bool unique_playlist_song(const cJSON *results, const char *track_id)
+static const cJSON *complete_playlist_songs(const cJSON *results)
 {
     const cJSON *songs = single_field(results, "SONGS"), *rows = single_field(songs, "data");
     int count = cJSON_GetArraySize(rows);
-
-    if (!cJSON_IsArray(rows) || !count || !complete_playlist_section(songs, count, true)) return false;
+    if (!cJSON_IsArray(rows) || !count || !complete_playlist_section(songs, count, true)) return NULL;
     const cJSON *header = single_field(results, "DATA");
     for (size_t i = 0; track_count_keys[i]; ++i) {
         const cJSON *value = single_field(header, track_count_keys[i]);
-        if (value && !count_is(value, count)) return false;
+        if (value && !count_is(value, count)) return NULL;
     }
+    return rows;
+}
+
+static const char *playlist_song_id(const cJSON *item, char buf[33])
+{
+    const cJSON *entity = single_field(item, "__TYPE__");
+    return entity && strcmp(string(entity), "song") ? "" : record_id(item, "SNG_ID", buf);
+}
+
+static bool unique_playlist_song(const cJSON *results, const char *track_id)
+{
+    const cJSON *rows = complete_playlist_songs(results);
     unsigned matches = 0;
     const cJSON *item;
     cJSON_ArrayForEach(item, rows) {
         char buf[33];
-        const char *id = record_id(item, "SNG_ID", buf);
-        const cJSON *entity = single_field(item, "__TYPE__");
-        if (!*id || (entity && strcmp(string(entity), "song"))) return false;
+        const char *id = playlist_song_id(item, buf);
+        if (!*id) return false;
         if (!strcmp(id, track_id)) ++matches;
     }
     return matches == 1;
@@ -3863,7 +3880,7 @@ gboolean geezer_service_edit_playlist_track(GeezerService *service, const gchar 
         return operation_failed(service, error);
     }
     bool exact = false;
-    cJSON *doc = playlist_write_page(service, account_id, pid, add ? 1 : PLAYLIST_EDIT_LIMIT, &exact);
+    cJSON *doc = playlist_write_page(service, account_id, pid, add ? 1 : GEEZER_PLAYLIST_EDIT_LIMIT, &exact);
     if (!doc) return operation_failed(service, error);
     const cJSON *results = single_field(doc, "results");
     char buf[33];
@@ -3871,7 +3888,8 @@ gboolean geezer_service_edit_playlist_track(GeezerService *service, const gchar 
     bool safe = owned && (add || unique_playlist_song(results, tid));
     cJSON_Delete(doc);
     if (!safe) {
-        if (owned) fail(service, "Removal requires one matching song in a complete playlist of at most %u tracks", PLAYLIST_EDIT_LIMIT);
+        if (owned) fail(service, "Removal requires one matching song in a complete playlist of at most %u tracks",
+                        GEEZER_PLAYLIST_EDIT_LIMIT);
         else fail(service, "Cannot verify this playlist as an editable playlist you own");
         return operation_failed(service, error);
     }
@@ -3910,7 +3928,7 @@ gboolean geezer_service_manage_playlist(GeezerService *service, const gchar *acc
             .type = count_is(single_field(data, "TYPE"), 5) ? 5 : 0};
         safe = playlist_favourite_agrees(data, !following);
         if (safe) {
-            int result = read_playlist_library(service, 0, PLAYLIST_EDIT_LIMIT, true, NULL, &membership);
+            int result = read_playlist_library(service, 0, GEEZER_PLAYLIST_EDIT_LIMIT, true, NULL, &membership);
             safe = !result && (following ? membership.complete && !membership.present : membership.present);
         }
         if (!safe) fail(service, "Playlist membership is unknown or has changed; refresh before trying again");
@@ -3937,15 +3955,16 @@ static bool playlist_title_valid(const char *title)
     return false;
 }
 
-gchar *geezer_service_create_playlist(GeezerService *service, const char *expected_user_id,
-                                      const char *title, const char *description, GeezerPlaylistVisibility visibility,
-                                      const char *track_path, GError **error)
+/* ReFreezer 2bb8009 lib/api/deezer.dart: each seed is [numeric ID, 0].
+ * deezer-js 1.3.8 deezer/gw.js: PlaylistStatus is the create wire value.
+ * Only validated decimal digits enter raw JSON; cJSON quotes both text fields. */
+static gchar *create_playlist(GeezerService *service, const char *expected_user_id,
+                              const char *title, const char *description, GeezerPlaylistVisibility visibility,
+                              const char *songs, gint *dispatched, GError **error)
 {
-    if (!begin_operation(service, error)) return NULL;
-    const char *tid = track_path && g_str_has_prefix(track_path, "/track/") ? track_path + strlen("/track/") : NULL;
-    if (!playlist_title_valid(title) || (description && !g_utf8_validate(description, -1, NULL)) ||
-        (visibility != GEEZER_PLAYLIST_PUBLIC && visibility != GEEZER_PLAYLIST_PRIVATE && visibility != GEEZER_PLAYLIST_COLLABORATIVE) ||
-        (track_path && (!geezer_canonical_id_valid(tid) || !playlist_numeric_id(tid)))) {
+    if (!songs || !playlist_title_valid(title) || (description && !g_utf8_validate(description, -1, NULL)) ||
+        (visibility != GEEZER_PLAYLIST_PUBLIC && visibility != GEEZER_PLAYLIST_PRIVATE &&
+         visibility != GEEZER_PLAYLIST_COLLABORATIVE)) {
         service->reuse_failed = true;
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid playlist title, description, visibility or seed track");
         return NULL;
@@ -3954,30 +3973,107 @@ gchar *geezer_service_create_playlist(GeezerService *service, const char *expect
         operation_failed(service, error);
         return NULL;
     }
-    /* ReFreezer 2bb8009 lib/api/deezer.dart: one seed is [numeric ID, 0].
-     * deezer-js 1.3.8 deezer/gw.js: PlaylistStatus is the create wire value.
-     * Only validated decimal digits enter raw JSON; cJSON quotes both text fields. */
-    g_autofree char *songs = tid ? g_strdup_printf("[[%s,0]]", tid) : NULL;
     cJSON *body = cJSON_CreateObject();
     if (!body || !cJSON_AddStringToObject(body, "title", title) ||
         !cJSON_AddStringToObject(body, "description", description ? description : "") ||
-        !cJSON_AddRawToObject(body, "songs", songs ? songs : "[]") || !cJSON_AddNumberToObject(body, "status", visibility)) {
+        !cJSON_AddRawToObject(body, "songs", songs) || !cJSON_AddNumberToObject(body, "status", visibility)) {
         cJSON_Delete(body);
         fail(service, "Cannot construct the playlist request");
         operation_failed(service, error);
         return NULL;
     }
-    struct write_status status = {0};
+    struct write_status status = {.dispatched = dispatched};
     cJSON *doc = dispatch_write(service, "playlist.create", body, service->api_token, &status);
     char buf[33];
     const char *id = status.exact && field(doc, "error") ? decimal_id(field(doc, "results"), buf) : "";
-    gchar *result = *id && strcmp(id, service->loved_id) && !cancelled(service) ? g_strdup(id) : NULL;
+    gchar *result = *id && strcmp(id, service->loved_id) ? g_strdup(id) : NULL;
     cJSON_Delete(doc);
     if (!result) {
         fail(service, "Deezer did not confirm playlist creation; refresh before trying again");
         operation_failed(service, error);
     }
     return result;
+}
+
+gchar *geezer_service_create_playlist(GeezerService *service, const char *expected_user_id,
+                                      const char *title, const char *description, GeezerPlaylistVisibility visibility,
+                                      const char *track_path, GError **error)
+{
+    if (!begin_operation(service, error)) return NULL;
+    const char *tid = track_path && g_str_has_prefix(track_path, "/track/") ? track_path + strlen("/track/") : NULL;
+    g_autofree char *songs = geezer_service_playlist_track_id_valid(tid) ? g_strdup_printf("[[%s,0]]", tid) : NULL;
+    gchar *id = create_playlist(service, expected_user_id, title, description, visibility,
+                                track_path ? songs : "[]", NULL, error);
+    if (id && cancelled(service)) {
+        g_free(id);
+        operation_failed(service, error);
+        return NULL;
+    }
+    return id;
+}
+
+static bool queue_playlist_songs(const GPtrArray *track_ids, GString *songs)
+{
+    if (!track_ids || !track_ids->len || track_ids->len > GEEZER_PLAYLIST_EDIT_LIMIT) return false;
+    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+    g_string_append_c(songs, '[');
+    for (guint i = 0; i < track_ids->len; ++i) {
+        char *id = g_ptr_array_index(track_ids, i);
+        if (!geezer_service_playlist_track_id_valid(id) || !g_hash_table_add(seen, id)) return false;
+        g_string_append_printf(songs, "%s[%s,0]", i ? "," : "", id);
+    }
+    g_string_append_c(songs, ']');
+    return true;
+}
+
+static bool queue_playlist_matches(GeezerService *service, const cJSON *results, const char *id,
+                                   const char *title, const char *description, GeezerPlaylistVisibility visibility,
+                                   const GPtrArray *track_ids)
+{
+    const cJSON *header = single_field(results, "DATA"), *status = single_field(header, "STATUS");
+    const cJSON *name = single_field(header, "TITLE"), *desc = single_field(header, "DESCRIPTION");
+    char buf[33];
+    if (!playlist_access(service, header, id, false, buf).owned || (status && !count_is(status, visibility)) ||
+        (name && strcmp(string(name), title)) || (desc && !cJSON_IsString(desc) && !cJSON_IsNull(desc)) ||
+        (desc && strcmp(string(desc), description)))
+        return false;
+    const cJSON *rows = complete_playlist_songs(results);
+    if (!rows || cJSON_GetArraySize(rows) != (int)track_ids->len) return false;
+    guint i = 0;
+    const cJSON *row;
+    cJSON_ArrayForEach(row, rows)
+        if (strcmp(playlist_song_id(row, buf), g_ptr_array_index(track_ids, i++))) return false;
+    return true;
+}
+
+gchar *geezer_service_create_queue_playlist(GeezerService *service, const char *expected_user_id,
+                                            const char *title, const char *description, GeezerPlaylistVisibility visibility,
+                                            const GPtrArray *track_ids, gint *dispatched, gboolean *verified,
+                                            GError **error)
+{
+    if (dispatched) g_atomic_int_set(dispatched, FALSE);
+    if (verified && verified != dispatched) *verified = FALSE;
+    if (!begin_operation(service, error)) return NULL;
+    g_autoptr(GString) songs = g_string_new(NULL);
+    if (!verified || verified == dispatched || !queue_playlist_songs(track_ids, songs)) {
+        service->reuse_failed = true;
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "Invalid queue playlist tracks or verification output");
+        return NULL;
+    }
+    if (!description) description = "";
+    gchar *id = create_playlist(service, expected_user_id, title, description, visibility, songs->str, dispatched, error);
+    if (!id) return NULL;
+
+    /* Once acknowledged, even cancellation can only prevent verification. */
+    bool exact = false;
+    guint limit = MIN(track_ids->len + 1, GEEZER_PLAYLIST_EDIT_LIMIT);
+    cJSON *page = cancelled(service) ? NULL : playlist_page(service, id, limit, &exact);
+    *verified = page && exact && !cancelled(service) &&
+        queue_playlist_matches(service, single_field(page, "results"), id, title, description, visibility, track_ids);
+    cJSON_Delete(page);
+    if (!*verified) service->reuse_failed = true;
+    return id;
 }
 
 gboolean geezer_service_enrich_albums(GeezerService *service, GeezerListing *page, gboolean home,

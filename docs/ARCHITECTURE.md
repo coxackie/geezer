@@ -149,6 +149,16 @@ snapshot. A track removal needs exactly one matching ID in a complete response
 of at most 1,000 tracks. Refuse ambiguous duplicates rather than guessing which
 one to remove. Unfollowing another listener’s playlist is not deleting it.
 
+**Save Queue as Playlist** reconciles playback before freezing the current
+and upcoming source IDs in queue order. Check ownership on every occurrence,
+keep the first of each ID and bind the snapshot to this login, not the queue
+revision. Committed recommendations and Flow tracks count; future refills and
+repeat cycles do not. The shared writer sends one `playlist.create`. An ID
+confirms creation, not contents: check the owner, totals and ordered raw IDs
+in one complete `deezer.pagePlaylist` response. The 1,000-track bound is our
+verification capacity, not a known Deezer limit. Never append or delete to
+repair an uncertain result.
+
 A lost response does not prove a write failed. Send side effects once on a
 fresh connection. After dispatch, even an unconfirmed edit can invalidate
 playlist offsets. Refresh the read, never replay the mutation. Do not let an

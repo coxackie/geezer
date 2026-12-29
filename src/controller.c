@@ -2801,6 +2801,7 @@ struct _PlaylistJob {
     GeezerPlaylistAction action;
     gint dispatched; /* Atomic; the worker otherwise owns its results until delivery. */
     gchar *title, *description; /* Create only; track_path may also supply its initial track. */
+    GPtrArray *queue_ids; /* Immutable; held independently of the creation dialog. */
     GeezerPlaylistVisibility visibility;
 #ifdef GEEZER_TESTING
     GeezerTestTransport transport;
@@ -2822,6 +2823,7 @@ static void playlist_job_free(gpointer data)
     g_ref_string_release(job->account_id);
     g_free(job->track_path);
     g_free(job->playlist_path);
+    g_clear_pointer(&job->queue_ids, g_ptr_array_unref);
     g_free(job->title);
     g_free(job->description);
     g_free(job);
@@ -2839,10 +2841,16 @@ static void run_playlist_job(GTask *task, gpointer source, gpointer data, GCance
     GError *error = NULL;
     gboolean ok;
     if (job->action == GEEZER_PLAYLIST_CREATE) {
-        g_autofree gchar *id = geezer_service_create_playlist(service, job->account_id, job->title,
-            job->description, job->visibility, job->track_path, &error);
+        g_autofree gchar *id = NULL;
+        if (job->queue_ids) {
+            id = geezer_service_create_queue_playlist(service, job->account_id, job->title, job->description,
+                job->visibility, job->queue_ids, &job->dispatched, &ok, &error);
+        } else {
+            id = geezer_service_create_playlist(service, job->account_id, job->title,
+                job->description, job->visibility, job->track_path, &error);
+            ok = id != NULL;
+        }
         if (id) job->playlist_path = g_strconcat("/playlist/", id, NULL);
-        ok = id != NULL;
     } else if (job->action == GEEZER_PLAYLIST_ADD_TRACK || job->action == GEEZER_PLAYLIST_REMOVE_TRACK) {
         ok = geezer_service_edit_playlist_track(service, job->account_id, job->playlist_path,
             job->track_path, job->action == GEEZER_PLAYLIST_ADD_TRACK, &job->dispatched, &error);
@@ -2856,7 +2864,10 @@ static void run_playlist_job(GTask *task, gpointer source, gpointer data, GCance
  * text or infer dispatch from it, even if it resembles a preflight refusal. */
 static const gchar *playlist_failure(const PlaylistJob *job, const GError *error)
 {
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_FAILED)) {
+    if (job->queue_ids) {
+        if (job->playlist_path) return "Playlist created, but Geezer couldn’t verify its contents. Check My Playlists.";
+        if (!job->dispatched) return "No change was sent. Check your account and playlist details.";
+    } else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_FAILED)) {
         const gchar *reason = error->message;
         if (job->dispatched) {
             if (!strcmp(reason, "Deezer rejected the playlist.addSongs request") || !strcmp(reason, "Deezer rejected the playlist.deleteSongs request"))
@@ -2923,7 +2934,7 @@ static void finish_playlist_job(GObject *source, GAsyncResult *result, gpointer 
     if (!self->shutting_down && self->authenticated && !g_cancellable_is_cancelled(self->playlist_write_cancel) &&
         job->account_generation == self->account_generation && !g_strcmp0(job->account_id, self->account_id)) {
         gboolean managed = job->action != GEEZER_PLAYLIST_ADD_TRACK && job->action != GEEZER_PLAYLIST_REMOVE_TRACK;
-        if (managed) refresh_managed_playlists(self, job);
+        if (managed && (!job->queue_ids || job->dispatched)) refresh_managed_playlists(self, job);
         else if (job->dispatched) {
             invalidate_playlist_buffer(self);
             /* A lost reply can shift the same offsets as a confirmed edit. */
@@ -3048,16 +3059,80 @@ gboolean geezer_controller_manage_playlist(GeezerController *self, const gchar *
     return start_playlist_write(self, new_playlist_write(self, path, NULL, action));
 }
 
-gboolean geezer_controller_create_playlist(GeezerController *self, const gchar *title, const gchar *description,
-                                          GeezerPlaylistVisibility visibility, const gchar *track_path)
+static gboolean start_playlist_creation(GeezerController *self, const gchar *title, const gchar *description,
+                                        GeezerPlaylistVisibility visibility, const gchar *track_path, GPtrArray *queue_ids)
 {
     PlaylistJob *job = new_playlist_write(self, NULL, track_path, GEEZER_PLAYLIST_CREATE);
     if (job) {
         job->title = g_strdup(title);
         job->description = g_strdup(description);
         job->visibility = visibility;
+        if (queue_ids) job->queue_ids = g_ptr_array_ref(queue_ids);
     }
     return start_playlist_write(self, job);
+}
+
+gboolean geezer_controller_create_playlist(GeezerController *self, const gchar *title, const gchar *description,
+                                          GeezerPlaylistVisibility visibility, const gchar *track_path)
+{
+    return start_playlist_creation(self, title, description, visibility, track_path, NULL);
+}
+
+struct _GeezerQueuePlaylist {
+    GPtrArray *ids;
+    gchar *account_id;
+    guint64 auth_generation;
+};
+
+void geezer_queue_playlist_free(GeezerQueuePlaylist *snapshot)
+{
+    g_ptr_array_unref(snapshot->ids);
+    g_ref_string_release(snapshot->account_id);
+    g_free(snapshot);
+}
+
+GeezerQueuePlaylist *geezer_controller_queue_playlist(GeezerController *self, guint *count, guint *repeats, GError **error)
+{
+    guint64 generation = self->auth_generation;
+    sync_transition(self);
+    if (self->shutting_down || self->session_mutating || self->transitioning || self->changing_next ||
+        self->account_cancel || generation != self->auth_generation || !self->authenticated ||
+        !self->queue->len || self->playlist_write_cancel) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The queue is not available to save right now.");
+        return NULL;
+    }
+    guint first = self->cursor < self->queue->len ? self->cursor : 0;
+    g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = first; i < self->queue->len; ++i) {
+        const QueueItem *item = g_ptr_array_index(self->queue, i);
+        gchar *id = item->item.source_track_id;
+        if (g_strcmp0(item->account_id, self->account_id) || !geezer_service_playlist_track_id_valid(id)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Some tracks couldn’t be verified for this account.");
+            return NULL;
+        }
+        if (!g_hash_table_add(seen, id)) continue;
+        if (ids->len == GEEZER_PLAYLIST_EDIT_LIMIT) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Geezer can save up to 1,000 distinct tracks at once.");
+            return NULL;
+        }
+        g_ptr_array_add(ids, g_strdup(id));
+    }
+    *count = ids->len;
+    *repeats = self->queue->len - first - ids->len;
+    GeezerQueuePlaylist *snapshot = g_new(GeezerQueuePlaylist, 1);
+    snapshot->ids = g_steal_pointer(&ids);
+    snapshot->account_id = g_ref_string_acquire(self->account_id);
+    snapshot->auth_generation = generation;
+    return snapshot;
+}
+
+gboolean geezer_controller_save_queue_playlist(GeezerController *self, const GeezerQueuePlaylist *snapshot,
+                                               const gchar *title, const gchar *description, GeezerPlaylistVisibility visibility)
+{
+    if (!snapshot || snapshot->auth_generation != self->auth_generation ||
+        g_strcmp0(snapshot->account_id, self->account_id)) return FALSE;
+    return start_playlist_creation(self, title, description, visibility, NULL, snapshot->ids);
 }
 
 static void favourite_job_free(gpointer data)

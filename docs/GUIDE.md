@@ -337,7 +337,8 @@ in the player bar or `Ctrl+J` toggles the same right-hand pane.
 Use **Find in Queue** or start typing with Queue focused to filter **Current**
 and **Up Next** by title, artist or album. This only changes what you see,
 not playback or browser Find. Press `Escape` to see the full queue again.
-Dragging, Move Up, Move Down and Clear Up Next are disabled while filtering.
+Dragging, Move Up, Move Down, Clear Up Next and Save Queue as Playlist are
+disabled while filtering.
 
 ### Lyrics
 
@@ -464,6 +465,17 @@ in **Playlists**, or choose **Add to Playlist → New playlist** on a track to
 start it with that track. Enter a name, optionally add a description, and
 choose **Public** (default), **Private**, or **Public collaborative**. If Geezer
 cannot confirm creation, check **Playlists** before trying again.
+
+Choose **Queue → ⋮ → Save Queue as Playlist…** to save **Current** and
+**Up Next** in queue order. If there’s no current track, the whole queue is
+included. The dialog defaults to **Private** and shows how many tracks will
+be saved and how many repeats will be skipped. Only the first copy of each
+track is included. Playback and queue edits can continue without changing
+what you’re about to save.
+
+Geezer can verify up to 1,000 distinct tracks at once. It won’t cut a longer
+queue short. If the playlist was created but its contents couldn’t be
+verified, open it in **Playlists** to check the tracks and their order.
 
 In **Playlists**, left-click an owned playlist’s cover or title to open it
 and see **Delete Playlist…**, or choose the same action from its card’s `⋯`
