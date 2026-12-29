@@ -23,8 +23,8 @@ notes are not current instructions. When adding public documentation, check
   dependencies and minimum versions unless a change is explicitly justified.
 - Use `io.github.coxackie.Geezer` for the application, desktop entry, D-Bus
   activation, AppStream and installed icons (append `-symbolic` for the symbolic
-  icon). Preserve the approved orange footprint/wave artwork and the independent
-  MPRIS name `org.mpris.MediaPlayer2.geezer`.
+  icon). Preserve the approved orange sunset sleeve and vinyl record artwork
+  and the independent MPRIS name `org.mpris.MediaPlayer2.geezer`.
 - One player, one active listener. Use `$XDG_CONFIG_HOME/geezer/`, defaulting to
   `$HOME/.config/geezer/` only if `XDG_CONFIG_HOME` is unset, empty or relative.
   `global` holds shared preferences and `active-id`; each canonical decimal Deezer `USER_ID`
