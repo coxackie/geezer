@@ -9926,7 +9926,7 @@ static void check_suggestion_actions(GeezerApplication *app, GtkWindow *window)
     assert_copy_link(button_menu_model(button), "/track/92");
     assert_track_mix(button_menu_model(button), "/mix/92");
     g_assert_false(menu_has_action(button_menu_model(button), "app.playlist-remove"));
-    g_autoptr(AdwAlertDialog) dialog = open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "New playlist"), TRUE);
+    g_autoptr(AdwAlertDialog) dialog = open_create_dialog(window, mapped_menu_item(GTK_WIDGET(menu), "New playlist"), PLAYLIST_CREATE_TRACK);
     g_assert_cmpstr(g_object_get_data(G_OBJECT(dialog), "track"), ==, "/track/92");
     click_response(window, dialog, "cancel");
     g_assert_cmpint(playlist_write_count(ui), ==, 0);
@@ -14404,13 +14404,22 @@ static ArtistPanesUi *start_artist_pages(GeezerApplication *app, GtkWindow *wind
     return ui;
 }
 
-static ArtistPanesUi *start_artist_panes(GeezerApplication *app, GtkWindow *window)
-{ return start_artist_pages(app, window, FALSE); }
+static ArtistPanesUi *start_compact_artist_pages(GeezerApplication *app, GtkWindow *window, gboolean long_discography)
+{
+    /* Request the resize after the initial artist page has drawn. Find can
+     * still be mapped at the old width; only compact mode maps Library. */
+    ArtistPanesUi *ui = start_artist_pages(app, window, long_discography);
+    GtkWidget *menu = find_named(GTK_WIDGET(window), "library-menu");
+    GtkWidget *find = find_named(GTK_WIDGET(window), "local-find-button");
+    gtk_window_set_default_size(window, 760, 620);
+    do gtk_test_widget_wait_for_draw(GTK_WIDGET(window));
+    while (!gtk_widget_get_mapped(menu) || !gtk_widget_get_mapped(find));
+    return ui;
+}
 
 static void check_artist_card_lifetime(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_pages(app, window, TRUE);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, TRUE);
     GeezerController *controller = geezer_application_test_controller(app);
     const GeezerListing *artist = geezer_controller_listing(controller);
     GtkWidget *groups = artist_groups(window, 1);
@@ -14519,8 +14528,7 @@ static void scroll_artist_page(GtkWindow *window, gint *reads, gint expected)
 
 static void check_artist_featured_find_paging(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     GtkExpander *expander = featured_expander(window);
     g_assert_false(gtk_expander_get_expanded(expander));
@@ -14605,8 +14613,7 @@ static void check_artist_featured_find_paging(GeezerApplication *app, GtkWindow 
 
 static void check_artist_featured_sort_empty_back(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     GtkDropDown *sort = GTK_DROP_DOWN(find_named(GTK_WIDGET(window), "catalogue-sort"));
     choose_sort(sort, "A-Z");
@@ -14678,8 +14685,7 @@ static void scroll_cached_cards(GtkWindow *window, GtkWidget *grid, guint target
 
 static void check_featured_collapse_back(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_pages(app, window, TRUE);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, TRUE);
     GeezerController *controller = geezer_application_test_controller(app);
     scroll_release_batch(window);
     assert_release_group(artist_groups(window, 1), 0, "Albums", 24);
@@ -14712,8 +14718,7 @@ static void test_featured_collapse_back(void) { run_display_fixture(check_featur
 
 static void check_featured_priority(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_pages(app, window, TRUE);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, TRUE);
     GeezerController *controller = geezer_application_test_controller(app);
     GtkExpander *expander = featured_expander(window);
     gtk_expander_set_expanded(expander, TRUE);
@@ -14743,8 +14748,7 @@ static void check_featured_priority(GeezerApplication *app, GtkWindow *window)
 
 static void check_featured_auto(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     GtkExpander *expander = featured_expander(window);
     gtk_expander_set_expanded(expander, TRUE);
@@ -14795,8 +14799,7 @@ static GtkWidget *artist_similar_results(GtkWindow *window)
 
 static void check_similar_scroll(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     g_async_queue_push(ui->similar_gate, GINT_TO_POINTER(SIMILAR_FIRST));
     choose_artist_pane(window, "similar", "Similar artists");
@@ -14850,8 +14853,7 @@ static void check_similar_scroll(GeezerApplication *app, GtkWindow *window)
 
 static void check_similar_auto(GeezerApplication *app, GtkWindow *window)
 {
-    gtk_window_set_default_size(window, 760, 620);
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_compact_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     GeezerArtistPane pane = GEEZER_ARTIST_SIMILAR;
     choose_artist_pane(window, "similar", "Similar artists");
@@ -14898,7 +14900,7 @@ static void check_similar_auto(GeezerApplication *app, GtkWindow *window)
 
 static void check_similar_departure(GeezerApplication *app, GtkWindow *window)
 {
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     g_async_queue_push(ui->similar_gate, GINT_TO_POINTER(SIMILAR_FIRST));
     choose_artist_pane(window, "similar", "Similar artists");
@@ -14925,7 +14927,7 @@ static void test_similar_scroll(void) { run_display_fixture(check_similar_scroll
 
 static void check_artist_pane_switches(GeezerApplication *app, GtkWindow *window)
 {
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     GtkEditable *entry = open_local_find(window);
     gtk_editable_set_text(entry, "Top");
@@ -15000,7 +15002,7 @@ static GtkWidget *similar_peer_button(GtkWindow *window)
 
 static void check_artist_pane_back(GeezerApplication *app, GtkWindow *window)
 {
-    ArtistPanesUi *ui = start_artist_panes(app, window);
+    ArtistPanesUi *ui = start_artist_pages(app, window, FALSE);
     GeezerController *controller = geezer_application_test_controller(app);
     g_async_queue_push(ui->similar_gate, GINT_TO_POINTER(SIMILAR_CARDS));
     choose_artist_pane(window, "similar", "Similar artists");
