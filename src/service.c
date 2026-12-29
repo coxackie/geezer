@@ -922,9 +922,17 @@ static char *format_image_url(const char *category, const char *hash, unsigned s
                          category, hash, size, size, size > 128 ? 100u : 80u);
 }
 
+struct image_id { char category[16], hash[4 * 33]; };
+
+static bool entry_image_valid(enum item_kind kind, const char *category, const char *hash)
+{
+    return (image_category(category) && geezer_image_id_valid(hash)) ||
+           (kind == ITEM_PLAYLIST && geezer_playlist_mosaic_valid(category, hash));
+}
+
 /* Extract only the public identity from an allowed CDN URL. Neither a
  * thumbnail nor a restored cover inherits the input rendition or query. */
-static bool image_parts(const char *url, char category[16], char hash[33])
+static bool image_parts(const char *url, enum item_kind kind, struct image_id *image)
 {
     static const char *prefixes[] = {
         "https://e-cdn-images.dzcdn.net/images/",
@@ -943,28 +951,29 @@ static bool image_parts(const char *url, char category[16], char hash[33])
     }
     if (!path) return false;
     const char *slash = strchr(path, '/');
-    if (!slash || (size_t)(slash - path) >= 16) return false;
-    memcpy(category, path, (size_t)(slash - path));
-    category[slash - path] = '\0';
-    const char *end = strchr(slash + 1, '/');
-    if (!end || end - slash - 1 != 32) return false;
+    if (!slash || (size_t)(slash - path) >= sizeof image->category) return false;
+    memcpy(image->category, path, (size_t)(slash - path));
+    image->category[slash - path] = '\0';
+    const char *hash = slash + 1, *end = strchr(hash, '/');
+    if (!end || (size_t)(end - hash) >= sizeof image->hash) return false;
     size_t rendition = strcspn(end + 1, "?#");
     if (!rendition || memchr(end + 1, '/', rendition)) return false;
-    memcpy(hash, slash + 1, 32);
-    hash[32] = '\0';
-    return image_category(category) && geezer_image_id_valid(hash);
+    memcpy(image->hash, hash, (size_t)(end - hash));
+    image->hash[end - hash] = '\0';
+    return entry_image_valid(kind, image->category, image->hash);
 }
 
 static char *image_thumbnail(const char *url)
 {
-    char category[16], hash[33];
-    return image_parts(url, category, hash) ? format_image_url(category, hash, 128) : strdup("");
+    struct image_id image;
+    return image_parts(url, ITEM_ALBUM, &image) ? format_image_url(image.category, image.hash, 128) : strdup("");
 }
 
 const gchar *geezer_service_cover_id(const gchar *uri, gchar id[33])
 {
-    char category[16];
-    return image_parts(uri, category, id) && !strcmp(category, "cover") ? id : NULL;
+    struct image_id image;
+    if (!image_parts(uri, ITEM_ALBUM, &image) || strcmp(image.category, "cover")) return NULL;
+    return memcpy(id, image.hash, 33);
 }
 
 gchar *geezer_service_cover_uri(const gchar *id)
@@ -2079,17 +2088,16 @@ static char *entry_artwork(const cJSON *object, enum item_kind kind)
         if (!*category) category = "playlist";
         hash = string(field(object, "PLAYLIST_PICTURE"));
     }
-    if (image_category(category) && geezer_image_id_valid(hash))
-        return format_image_url(category, hash, 128);
+    if (entry_image_valid(kind, category, hash)) return format_image_url(category, hash, 128);
     /* Album pictures in public track objects are nested under album. */
     const cJSON *picture = kind == ITEM_TRACK ? track_album(object) : object;
     const char *cover_keys[] = {"cover_medium", "cover_small", "cover_big", "cover_xl", "cover"};
     const char *picture_keys[] = {"picture_medium", "picture_small", "picture_big", "picture_xl", "picture"};
     const char *const *keys = kind == ITEM_TRACK || kind == ITEM_ALBUM ? cover_keys : picture_keys;
-    char parsed_category[16], parsed_hash[33];
+    struct image_id image;
     for (size_t i = 0; i < G_N_ELEMENTS(cover_keys); ++i)
-        if (image_parts(string(field(picture, keys[i])), parsed_category, parsed_hash))
-            return format_image_url(parsed_category, parsed_hash, 128);
+        if (image_parts(string(field(picture, keys[i])), kind, &image))
+            return format_image_url(image.category, image.hash, 128);
     return strdup("");
 }
 

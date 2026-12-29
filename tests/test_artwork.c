@@ -1147,6 +1147,48 @@ static void clear_export_and_release(GeezerArtwork *artwork)
     g_weak_ref_clear(&weak);
 }
 
+#define TILE_A "0123456789abcdef0123456789abcdef"
+#define TILE_B "abcdef0123456789abcdef0123456789"
+#define MOSAIC TILE_A "-" TILE_B "-" TILE_B "-" TILE_A
+
+static void test_playlist_mosaic(void)
+{
+    const gchar *uri = "https://cdn-images.dzcdn.net/images/cover/" MOSAIC "/250.jpg?ignored=1";
+    const gchar *expected = "https://e-cdn-images.dzcdn.net/images/cover/" MOSAIC "/256x256-000000-80-0-0.jpg";
+    g_assert_true(geezer_artwork_same_image(uri, expected));
+    g_assert_false(geezer_artwork_same_image(uri, image_uri)); /* First tile alone. */
+    g_assert_false(geezer_artwork_same_image(uri,
+        "https://cdn-images.dzcdn.net/images/cover/" TILE_A "-" TILE_B "-" TILE_A "-" TILE_B "/250.jpg"));
+    const gchar *bad[] = {
+        "https://cdn-images.dzcdn.net/images/artist/" MOSAIC "/128.jpg",
+        "https://cdn-images.dzcdn.net/images/cover/" TILE_A "-" TILE_B "-" TILE_B "/128.jpg",
+        "https://cdn-images.dzcdn.net/images/cover/" MOSAIC "-" TILE_B "/128.jpg",
+        "https://cdn-images.dzcdn.net/images/cover/" TILE_A "_" TILE_B "-" TILE_B "-" TILE_A "/128.jpg",
+        "https://cdn-images.dzcdn.net/images/cover/" TILE_A "-" TILE_B "-" TILE_B "-0123456789abcdef0123456789abcdeg/128.jpg"
+    };
+    gchar *root, *directory = cache_fixture_directory(&root);
+    Fixture fixture = cache_fixture();
+    fixture.expected_uri = expected;
+    GeezerArtwork *artwork = cached_artwork(directory, &fixture);
+    for (guint i = 0; i < G_N_ELEMENTS(bad); ++i) {
+        g_autoptr(GError) error = NULL;
+        g_assert_null(load_wait(artwork, bad[i], NULL, &error));
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+    }
+    GdkTexture *first = load_image(artwork, uri), *second = load_image(artwork, expected);
+    g_assert_true(first == second);
+    g_object_unref(first); g_object_unref(second); g_object_unref(artwork);
+    artwork = cached_artwork(directory, &fixture);
+    g_object_unref(load_image(artwork, uri));
+    g_autoptr(GError) error = NULL;
+    g_assert_null(export_wait(artwork, uri, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+    clear_export_and_release(artwork);
+    g_assert_cmpint(fixture.calls, ==, 1);
+    g_bytes_unref(fixture.bytes);
+    remove_tree(root); g_free(directory); g_free(root);
+}
+
 static void test_mix_artwork(void)
 {
     const gchar *key = "https://cdn-images.dzcdn.net/images/template/daily_mix/340/imageA.jpg";
@@ -1446,6 +1488,7 @@ int main(int argc, char **argv)
     g_test_add_func("/artwork/decode-scale-cache", test_decode_scale_cache);
     g_test_add_func("/artwork/native-jpeg-pixels", test_native_jpeg_pixels);
     g_test_add_func("/artwork/url-policy", test_url_policy);
+    g_test_add_func("/artwork/playlist-mosaic", test_playlist_mosaic);
     g_test_add_func("/artwork/mix-artwork", test_mix_artwork);
     g_test_add_func("/artwork/limits-and-malformed", test_limits_and_malformed);
     g_test_add_func("/artwork/cache-eviction", test_cache_eviction);

@@ -21,13 +21,23 @@ gboolean geezer_track_mix_path_valid(const gchar *path)
 gboolean geezer_smart_path_valid(const gchar *path)
 { return mix_path(path, "/smart/"); }
 
-gboolean geezer_image_id_valid(const gchar *id)
+static gboolean image_ids_valid(const gchar *id, guint count)
 {
     if (!id) return FALSE;
-    for (guint i = 0; i < 32; ++i)
-        if (!g_ascii_isxdigit(id[i])) return FALSE;
-    return id[32] == '\0';
+    for (guint part = 0; part < count; ++part) {
+        if (part && *id++ != '-') return FALSE;
+        for (guint i = 0; i < 32; ++i)
+            if (!g_ascii_isxdigit(id[i])) return FALSE;
+        id += 32;
+    }
+    return *id == '\0';
 }
+
+gboolean geezer_image_id_valid(const gchar *id)
+{ return image_ids_valid(id, 1); }
+
+gboolean geezer_playlist_mosaic_valid(const gchar *category, const gchar *id)
+{ return !g_strcmp0(category, "cover") && image_ids_valid(id, 4); }
 
 /* Unlike public covers, mix templates are fetched verbatim. Validate the raw
  * path before any URI parser can resolve dot segments or decode escapes. */

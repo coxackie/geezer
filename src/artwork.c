@@ -278,7 +278,10 @@ static gchar *normalize_uri(const gchar *input, ArtworkRequest *request)
     if (strcmp(parts[0], "cover") && strcmp(parts[0], "artist") &&
         strcmp(parts[0], "playlist") && strcmp(parts[0], "radio") &&
         strcmp(parts[0], "misc") && strcmp(parts[0], "user")) goto free_parts;
-    if (!geezer_image_id_valid(parts[1])) goto free_parts;
+    if (!geezer_image_id_valid(parts[1])) {
+        if (request && request->kind != ARTWORK_TEXTURE) goto free_parts;
+        if (!geezer_playlist_mosaic_valid(parts[0], parts[1])) goto free_parts;
+    }
     guint size = !strcmp(parts[0], "user") ? 64 : 256;
     result = g_strdup_printf("https://e-cdn-images.dzcdn.net/images/%s/%s/%ux%u-000000-80-0-0.jpg",
                              parts[0], parts[1], size, size);

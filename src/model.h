@@ -60,8 +60,10 @@ gboolean geezer_flow_path_valid(const gchar *path);
 gboolean geezer_track_mix_path_valid(const gchar *path);
 gboolean geezer_smart_path_valid(const gchar *path);
 
-/* Public Deezer CDN image identifiers are exactly 32 ASCII hex digits. */
+/* A single image ID is 32 ASCII hex digits. Playlist mosaics join four
+ * such IDs with hyphens under the CDN's cover category. */
 gboolean geezer_image_id_valid(const gchar *id);
+gboolean geezer_playlist_mosaic_valid(const gchar *category, const gchar *id);
 gboolean geezer_template_image_valid(const gchar *uri);
 
 /* Owned strings. Public metadata never contains account credentials. */

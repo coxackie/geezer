@@ -609,7 +609,9 @@ A picture or avatar owns its URI and cancellation token. Equivalent CDN images
 reuse the request or texture. A callback needs a live weak target and the same
 token: only the current failure can clear the URI for a later bind to retry.
 Clearing, replacing or destroying the widget cancels the request. MPRIS export
-is independent of widgets.
+is independent of widgets. Deezer serves a playlist mosaic as one image: the
+four ordered cover IDs form one cache key, not four requests. Mosaics are not
+album covers for playback snapshots or MPRIS export.
 
 Reuse foreground textures. One window-sized backdrop keeps the cover aligned
 across both bars (13%), the catalogue (7%) and the docked side panes (13% at

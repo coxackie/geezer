@@ -5779,6 +5779,45 @@ static void test_playlist_menu(void)
     geezer_service_free(service);
 }
 
+#define MOSAIC_ID "11111111111111111111111111111111-22222222222222222222222222222222-" \
+                  "33333333333333333333333333333333-44444444444444444444444444444444"
+#define MOSAIC_PLAYLIST "{\"PLAYLIST_ID\":81," EDIT_OWNER ",\"PICTURE_TYPE\":\"cover\",\"PLAYLIST_PICTURE\":\"" MOSAIC_ID "\"}"
+
+static void test_playlist_mosaic(void)
+{
+    EditFixture f = {.header = MOSAIC_PLAYLIST, .profile = PLAYLIST_PROFILE("{\"total\":3,\"data\":[" MOSAIC_PLAYLIST ","
+        "{\"PLAYLIST_ID\":82,\"picture_medium\":\"https://cdn-images.dzcdn.net/images/cover/" MOSAIC_ID "/250.jpg?ignored=1\"},"
+        "{\"PLAYLIST_ID\":83,\"PICTURE_TYPE\":\"playlist\",\"PLAYLIST_PICTURE\":\"" MOSAIC_ID "\"}]}")};
+    GeezerService *service = edit_service(&f, NULL);
+    GeezerListing listing = {0};
+    const char *expected = "https://e-cdn-images.dzcdn.net/images/cover/" MOSAIC_ID "/128x128-000000-80-0-0.jpg";
+    gboolean known;
+    g_assert_true(geezer_service_playlists_with_membership(service, "42", &listing, &known, NULL));
+    g_assert_cmpuint(listing.length, ==, 3);
+    g_assert_cmpstr(listing.entries[0].art_uri, ==, expected);
+    g_assert_cmpstr(listing.entries[1].art_uri, ==, expected);
+    g_assert_cmpstr(listing.entries[2].art_uri, ==, "");
+    g_assert_cmpuint(f.headers, ==, 0);
+    geezer_listing_clear(&listing);
+
+    f.browsing = TRUE;
+    g_assert_true(geezer_service_browse(service, "/playlist/81", 0, 1, &listing, NULL));
+    g_assert_cmpuint(listing.length, ==, 1);
+    g_assert_cmpstr(listing.art_uri, ==, expected);
+    gchar id[33];
+    g_assert_cmpstr(geezer_service_cover_id(listing.entries[0].art_uri, id), ==, "abcdef0123456789abcdef0123456789");
+    g_assert_null(geezer_service_cover_id(listing.art_uri, id));
+    g_assert_null(geezer_service_cover_uri(MOSAIC_ID));
+    geezer_listing_clear(&listing);
+
+    f.header = EDIT_HEADER; /* No playlist picture: retain the first-track fallback. */
+    g_assert_true(geezer_service_browse(service, "/playlist/81", 0, 1, &listing, NULL));
+    g_assert_cmpuint(listing.length, ==, 1);
+    g_assert_cmpstr(listing.art_uri, ==, listing.entries[0].art_uri);
+    geezer_listing_clear(&listing);
+    geezer_service_free(service);
+}
+
 static void test_playlist_menu_completeness(void)
 {
     const char *bad[] = {"{}", "{\"data\":null}", "{\"data\":[],\"total\":2}",
@@ -8503,6 +8542,7 @@ int main(int argc, char **argv)
     g_test_add_data_func("/service/discography-raw-limit", GINT_TO_POINTER(TRUE), test_discography_raw_limit);
     g_test_add_data_func("/service/discography-published-limit", GINT_TO_POINTER(FALSE), test_discography_raw_limit);
     g_test_add_func("/service/playlist/menu", test_playlist_menu);
+    g_test_add_func("/service/playlist/mosaic", test_playlist_mosaic);
     g_test_add_func("/service/playlist/menu-completeness", test_playlist_menu_completeness);
     g_test_add_func("/service/playlist/menu-bound", test_playlist_menu_bound);
     g_test_add_func("/service/playlist/browse-bad-tail", test_playlist_browse_bad_tail);
