@@ -174,7 +174,8 @@ DIST_FILE = geezer-$(VERSION).tar.gz
 # Package only public documentation, even when building outside a Git checkout.
 DIST_DOCS = AGENTS.md README.md CONTRIBUTING.md CHANGELOG.md packaging/README.md \
 	docs/ARCHITECTURE.md docs/GUIDE.md docs/MULTI-ACCOUNT.md docs/ROADMAP.md \
-	docs/TESTING.md docs/VALIDATION.md docs/screenshots/albums.png docs/screenshots/lyrics.png
+	docs/TESTING.md docs/VALIDATION.md \
+	docs/screenshots/albums.png docs/screenshots/artist.png docs/screenshots/lyrics.png
 
 dist:
 	@set -eu; mkdir -p $(DIST_DIR); \

@@ -10,11 +10,18 @@ is not saved to disk. Music downloads and offline playback are not supported.*
 
 **[Install](#install)** · [User guide](docs/GUIDE.md)
 
-![Geezer in light mode with saved albums, the current track and the next four songs in the queue](docs/screenshots/albums.png)
+![Saved albums in light mode, with Firth of Fifth by Genesis playing and four tracks up next](docs/screenshots/albums.png)
 
 Choose [MP3 at 128 or 320 kbit/s, or lossless FLAC](docs/GUIDE.md#streaming-quality),
 depending on your subscription and the track. Adjust the sound with the
 [ten-band equaliser](docs/GUIDE.md#equaliser).
+
+## Explore an artist
+
+Browse an artist’s top tracks and discography on one page. Open **Similar artists**
+for more suggestions, or start **Artist Radio** from the ⋮ menu.
+
+![Radiohead’s Music tab showing top tracks and albums sorted by most played](docs/screenshots/artist.png)
 
 ## Follow the lyrics
 
@@ -22,9 +29,7 @@ Turn on **Show lyrics** in **Preferences → Account → Privacy**, then press
 `Ctrl+L`. Click a line to jump to that part of the song. Geezer sends track
 details to [LRCLIB](docs/GUIDE.md#lyrics) only while the lyrics pane is open.
 
-![Geezer in dark mode showing an album’s track list and synchronised lyrics with the current line in bold](docs/screenshots/lyrics.png)
-
-*Screenshots feature fictional music and original cover art.*
+![Brain Salad Surgery by Emerson, Lake & Palmer in dark mode, with the current line of Jerusalem in bold](docs/screenshots/lyrics.png)
 
 ## Connect your account
 
@@ -66,6 +71,11 @@ Thanks to the people behind [dzr](https://github.com/yne/dzr) and
 [Sonora](https://github.com/sonorahq/sonora). The simplicity of dzr’s terminal
 player first inspired the idea of a lightweight Deezer client for GNOME.
 Sonora helped shape Geezer’s interface.
+
+The screenshots use sample listening data. Album covers belong to their
+respective rights holders. The [Radiohead portraits](https://commons.wikimedia.org/wiki/File:RadioheadO2211125_composite.jpg)
+by Raph_PH ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) were
+cropped and rearranged. The words of *Jerusalem* are by William Blake.
 
 ---
 
